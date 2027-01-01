@@ -1,0 +1,79 @@
+# Wickora
+
+**Wikipedia, made calm to read.**
+
+Wickora is an independent Wikipedia reader for Android, built with Flutter.
+It keeps what matters on a reading screen: lines near forty characters,
+quiet underlined links that do not rely on colour alone, and a word label
+on the action that matters most — **Contents**.
+
+> Wickora is an independent app. It is not affiliated with, endorsed by, or
+> connected to Wikipedia or the Wikimedia Foundation. Article content is
+> fetched live from Wikipedia and remains available under the
+> [Creative Commons Attribution-ShareAlike licence (CC BY-SA)](https://creativecommons.org/licenses/by-sa/4.0/);
+> every article screen links back to its source on Wikipedia.
+
+## Features
+
+- **Home** — featured article, most read today, and a random article.
+- **Search** — live Wikipedia search with plain, uncluttered results.
+- **Article reader** — the lead image runs full-bleed to the top of the
+  screen with the buttons floating on it; a large serif title; bigger body
+  text at a comfortable measure; links as soft underlines in the text
+  colour, never bright blue.
+- **Contents** — the main bottom action is a labelled black pill. It opens
+  a bottom sheet over the article: folded sections with thumbnails, the
+  current section marked "You are here", and *Find in article* pinned at
+  thumb reach.
+- **Saved** — save articles to read offline. Saved articles stay on the
+  phone; there is no account and no cloud.
+- **Settings** — light, sepia and dark reading themes, text size, and
+  English or Malayalam Wikipedia.
+
+## Design credit
+
+The reading-screen design follows the principles in Mahsa Nasiri's
+Wikipedia redesign concept reel — line length around forty characters,
+quiet underlined links, and a word label for the main action:
+https://www.instagram.com/reel/Dhn0woGvz9K/
+
+## Download
+
+Releases are published on GitHub Releases. Pick the APK for your device —
+each file is separate, so you only download the one you need:
+
+| File | For |
+| --- | --- |
+| `Wickora-arm64-v8a.apk` | Most modern phones (recommended) |
+| `Wickora-armeabi-v7a.apk` | Older 32-bit ARM phones |
+| `Wickora-x86_64.apk` | Emulators and Chromebooks |
+| `Wickora-universal.apk` | Any device; larger, contains every ABI |
+| `Wickora-debug.apk` | Testing only; installs side-by-side as "Wickora Dev" |
+| `sha256sums.txt` | Checksums for all five APKs |
+
+The four release APKs are signed with the Wickora release key. The debug
+APK is debug-signed and is for testing and development only.
+
+## Building
+
+Requirements: Flutter 3.50.3 (stable) and JDK 17.
+
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter build apk --debug          # no signing setup needed
+```
+
+A release build needs signing configured first — without it, the build
+fails on purpose rather than silently using the debug key. See
+[docs/signing.md](docs/signing.md).
+
+## Project layout
+
+- `lib/` — the Flutter app (Dart).
+- `android/` — Android shell; a small platform channel provides the
+  app-private files directory, opening URLs, and sharing text.
+- `docs/design-reference.md` — the design principles the UI follows.
+- `.github/workflows/ci.yml` — signed CI builds, one artifact per APK.
+- `.github/workflows/release.yml` — tag-driven GitHub Release pipeline.

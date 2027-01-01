@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Debug builds install side-by-side as "Wickora Dev"
+         (applicationIdSuffix ".dev" in android/app/build.gradle.kts). -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application
+        android:label="Wickora Dev"
+        tools:replace="android:label" />
+</manifest>
