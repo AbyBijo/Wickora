@@ -53,6 +53,31 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                                        // Download the article as a clean PDF to Downloads/Wickora.
+                    "savePdf" -> {
+                        val title = call.argument<String>("title").orEmpty()
+                        val description = call.argument<String>("description").orEmpty()
+                        val sourceUrl = call.argument<String>("sourceUrl").orEmpty()
+                        val imageUrl = call.argument<String>("imageUrl").orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val sections =
+                            call.argument<List<Map<String, Any?>>>("sections")
+                                ?: emptyList()
+                        Thread {
+                            try {
+                                val name = PdfExporter.export(
+                                    this, title, description, sourceUrl,
+                                    imageUrl, sections,
+                                )
+                                runOnUiThread { result.success(name) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("PDF_FAILED", e.message, null)
+                                }
+                            }
+                        }.start()
+                    }
+
                     else -> result.notImplemented()
                 }
             }

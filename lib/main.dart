@@ -1360,6 +1360,7 @@ class ArticlePage extends StatefulWidget {
 class _ArticlePageState extends State<ArticlePage> {
   Article? _article;
   List<Section> _sections = [];
+  bool _savingPdf = false;
   String? _error;
   final _scroll = ScrollController();
   final Map<String, GlobalKey> _keys = {};
@@ -1449,6 +1450,51 @@ class _ArticlePageState extends State<ArticlePage> {
           const SnackBar(content: Text('That action is not available.')),
         );
       }
+    }
+  }
+
+  /// Download the full article as a clean A4 PDF: every section
+  /// expanded, lead image at reading quality, no watermark.
+  Future<void> _downloadPdf() async {
+    final a = _article;
+    if (a == null || _savingPdf) return;
+    setState(() => _savingPdf = true);
+    final sections = <Map<String, dynamic>>[];
+    void add(Section s) {
+      sections.add({
+        'heading': s.level > 1 ? s.title : '',
+        'level': s.level,
+        'paragraphs': s.paragraphs,
+      });
+      for (final c in s.children) {
+        add(c);
+      }
+    }
+
+    for (final s in _sections) {
+      add(s);
+    }
+    try {
+      final name = await _channel.invokeMethod<String>('savePdf', {
+        'title': a.title,
+        'description': a.description,
+        'sourceUrl': a.url,
+        'imageUrl': a.thumbnail ?? '',
+        'sections': sections,
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('PDF saved to Downloads/Wickora: $name')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the PDF.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _savingPdf = false);
     }
   }
 
@@ -1615,6 +1661,47 @@ class _ArticlePageState extends State<ArticlePage> {
                       ),
                     ),
                   ],
+                ),
+              ),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Material(
+                      color: pal.ink,
+                      borderRadius: BorderRadius.circular(999),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: _savingPdf ? null : _downloadPdf,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 11,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.download_outlined,
+                                size: 18,
+                                color: pal.bg,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                _savingPdf ? 'Preparing PDF…' : 'Download PDF',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                  color: pal.bg,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
               SliverPadding(
