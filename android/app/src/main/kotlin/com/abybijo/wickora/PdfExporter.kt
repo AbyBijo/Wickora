@@ -11,6 +11,8 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.os.Build
 import android.os.Environment
+import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
@@ -38,6 +40,8 @@ object PdfExporter {
         imageUrl: String,
         sections: List<Map<String, Any?>>,
         imageWidth: Int = 800,
+        fileName: String = "",
+        downloadDirUri: String = "",
     ): String {
         val doc = PdfDocument()
         val writer = Writer(doc)
@@ -136,11 +140,13 @@ object PdfExporter {
         )
         writer.finish()
 
-        val fileName = title.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
-            .ifBlank { "Wickora article" } + ".pdf"
-        save(context, doc, fileName)
+        val name = fileName.ifBlank {
+            title.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
+                .ifBlank { "Wickora article" } + ".pdf"
+        }
+        save(context, doc, name, downloadDirUri)
+        return name
         doc.close()
-        return fileName
     }
 
     /** Ask Wikimedia for the width the reader chose in Settings. */
@@ -151,7 +157,7 @@ object PdfExporter {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.setRequestProperty(
             "User-Agent",
-            "Wickora/1.0.1 (Android; contact: abybijo1978@gmail.com)",
+            "Wickora/1.5.0 (Android; contact: abybijo1978@gmail.com)",
         )
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
@@ -160,7 +166,30 @@ object PdfExporter {
         null
     }
 
-    private fun save(context: Context, doc: PdfDocument, fileName: String) {
+    private fun save(
+        context: Context,
+        doc: PdfDocument,
+        fileName: String,
+        downloadDirUri: String = "",
+    ) {
+        // User-chosen folder via SAF wins over Downloads/Wickora.
+        if (downloadDirUri.isNotBlank()) {
+            val treeUri = Uri.parse(downloadDirUri)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri),
+            )
+            val created = DocumentsContract.createDocument(
+                context.contentResolver,
+                parent,
+                "application/pdf",
+                fileName.removeSuffix(".pdf"),
+            ) ?: throw IllegalStateException("Could not create PDF in chosen folder")
+            context.contentResolver.openOutputStream(created)?.use {
+                doc.writeTo(it)
+            } ?: throw IllegalStateException("Could not open PDF for writing")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)

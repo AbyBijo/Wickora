@@ -27,13 +27,15 @@ on the action that matters most — **Contents**.
   a bottom sheet over the article: folded sections with thumbnails, the
   current section marked "You are here", and *Find in article* pinned at
   thumb reach.
-- **Saved** — save articles to read offline. Saved articles stay on the
+- **Saved** — save articles to read offline, organise them into
+  folders, grid or list, sorted your way. Saved articles stay on the
   phone; there is no account and no cloud.
 - **Download PDF** — any article as a clean A4 PDF in
   Downloads/Wickora: full text, every image with its caption, no
   watermark. Image quality (Standard / High) lives in Settings.
-- **Settings** — light, sepia and dark reading themes, text size,
-  English or Malayalam Wikipedia, and download options.
+- **Settings** — grouped appearance, reading, home, language (thirty
+  Wikipedia languages), saved, download and storage options, plus an
+  About page with licences and the design inspiration credit.
 
 ## Design credit
 

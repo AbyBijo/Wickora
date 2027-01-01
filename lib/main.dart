@@ -44,6 +44,7 @@ class Article {
     this.images = const [],
     this.sections = const [],
     this.savedAt,
+    this.folderId,
   });
 
   final String title;
@@ -62,6 +63,9 @@ class Article {
   final List<Section> sections;
   final int? savedAt;
 
+  /// Saved-folder id, or null for the Saved root.
+  final String? folderId;
+
   String get url =>
       'https://$lang.wikipedia.org/wiki/${Uri.encodeComponent(title.replaceAll(' ', '_'))}';
   String get key => '$lang:$title';
@@ -76,6 +80,7 @@ class Article {
     'images': images.map((i) => i.toJson()).toList(),
     'sections': sections.map((s) => s.toJson()).toList(),
     'savedAt': savedAt,
+    'folderId': folderId,
   };
 
   factory Article.fromJson(Map<String, dynamic> j) => Article(
@@ -93,9 +98,14 @@ class Article {
         .map((e) => Section.fromJson(e as Map<String, dynamic>))
         .toList(),
     savedAt: j['savedAt'] as int?,
+    folderId: j['folderId'] as String?,
   );
 
-  Article copyWith({int? savedAt}) => Article(
+  Article copyWith({
+    int? savedAt,
+    String? folderId,
+    bool clearFolder = false,
+  }) => Article(
     title: title,
     lang: lang,
     description: description,
@@ -105,6 +115,7 @@ class Article {
     images: images,
     sections: sections,
     savedAt: savedAt ?? this.savedAt,
+    folderId: clearFolder ? null : (folderId ?? this.folderId),
   );
 }
 
@@ -143,6 +154,85 @@ class Section {
         .map((e) => Section.fromJson(e as Map<String, dynamic>))
         .toList(),
   );
+}
+
+/// A user folder inside Saved. Articles point at it via folderId;
+/// folderId == null means the Saved root.
+class SavedFolder {
+  const SavedFolder(this.id, this.name);
+  final String id;
+  final String name;
+  Map<String, dynamic> toJson() => {'id': id, 'name': name};
+  factory SavedFolder.fromJson(Map<String, dynamic> j) =>
+      SavedFolder((j['id'] as String?) ?? '', (j['name'] as String?) ?? '');
+}
+
+/// Sort saved articles: recent | oldest | title.
+List<Article> sortSaved(List<Article> items, String sort) {
+  final out = List<Article>.of(items);
+  switch (sort) {
+    case 'title':
+      out.sort(
+        (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+      );
+    case 'oldest':
+      out.sort((a, b) => (a.savedAt ?? 0).compareTo(b.savedAt ?? 0));
+    default:
+      out.sort((a, b) => (b.savedAt ?? 0).compareTo(a.savedAt ?? 0));
+  }
+  return out;
+}
+
+/// PDF file name from the naming setup: title | titleWickora | wickoraTitle.
+String pdfFileName(String title, String naming) {
+  final clean = title.replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ').trim();
+  final base = clean.isEmpty ? 'Wickora article' : clean;
+  return switch (naming) {
+    'titleWickora' => '$base - Wickora.pdf',
+    'wickoraTitle' => 'Wickora - $base.pdf',
+    _ => '$base.pdf',
+  };
+}
+
+/// Wikipedia languages offered in Settings, with native names.
+const wikiLanguages = <(String, String, String)>[
+  ('en', 'English', 'English'),
+  ('ml', 'Malayalam', 'മലയാളം'),
+  ('hi', 'Hindi', 'हिन्दी'),
+  ('ta', 'Tamil', 'தமிழ்'),
+  ('te', 'Telugu', 'తెలుగు'),
+  ('kn', 'Kannada', 'ಕನ್ನಡ'),
+  ('bn', 'Bengali', 'বাংলা'),
+  ('mr', 'Marathi', 'मराठी'),
+  ('gu', 'Gujarati', 'ગુજરાતી'),
+  ('pa', 'Punjabi', 'ਪੰਜਾਬੀ'),
+  ('ur', 'Urdu', 'اردو'),
+  ('ar', 'Arabic', 'العربية'),
+  ('es', 'Spanish', 'Español'),
+  ('fr', 'French', 'Français'),
+  ('de', 'German', 'Deutsch'),
+  ('pt', 'Portuguese', 'Português'),
+  ('ru', 'Russian', 'Русский'),
+  ('ja', 'Japanese', '日本語'),
+  ('zh', 'Chinese', '中文'),
+  ('it', 'Italian', 'Italiano'),
+  ('nl', 'Dutch', 'Nederlands'),
+  ('ko', 'Korean', '한국어'),
+  ('id', 'Indonesian', 'Bahasa Indonesia'),
+  ('tr', 'Turkish', 'Türkçe'),
+  ('pl', 'Polish', 'Polski'),
+  ('uk', 'Ukrainian', 'Українська'),
+  ('fa', 'Persian', 'فارسی'),
+  ('vi', 'Vietnamese', 'Tiếng Việt'),
+  ('th', 'Thai', 'ไทย'),
+  ('sv', 'Swedish', 'Svenska'),
+];
+
+String languageName(String code) {
+  for (final l in wikiLanguages) {
+    if (l.$1 == code) return l.$2;
+  }
+  return code;
 }
 
 /// Parse Wikipedia plain-text extract (exsectionformat=wiki) into sections.
@@ -349,78 +439,117 @@ MobileHtmlResult parseMobileHtml(String html) {
   final images = <ArticleImage>[];
   final seenImages = <String>{};
 
+  String fileKey(String url) {
+    var name = url.split('/').last.split('?').first;
+    name = name.replaceFirst(RegExp(r'^\d+px-'), '');
+    return name.toLowerCase();
+  }
+
   void addImage(String url, String caption) {
-    if (url.isEmpty || !seenImages.add(url)) return;
+    if (url.isEmpty || !seenImages.add(fileKey(url))) return;
     final image = ArticleImage(url, caption);
     current.images.add(image);
     images.add(image);
   }
 
-  // Walk headings, paragraphs, list items and figures in document order.
-  final token = RegExp(
-    r'<(h2|h3|p|li|figure)\b[^>]*>(.*?)</\1>',
+  // Split the body at h2/h3 headings, then walk each chunk in
+  // document order. Chunking (instead of one token regex) is what
+  // lets gallery, infobox-table and thumbnail images through:
+  // every <img> in the chunk is collected, whatever wraps it.
+  final headingRe = RegExp(
+    r'<(h2|h3)\b[^>]*>(.*?)</\1>',
     dotAll: true,
     caseSensitive: false,
   );
-  for (final m in token.allMatches(body)) {
-    final kind = m.group(1)!.toLowerCase();
-    final inner = m.group(2)!;
-    switch (kind) {
-      case 'h2':
-      case 'h3':
-        final title = _htmlToText(inner);
-        if (title.isEmpty) break;
-        final level = kind == 'h2' ? 2 : 3;
-        final sec = Section(title, level, []);
-        if (level == 2) {
-          roots.add(sec);
-          lastTop = sec;
-        } else if (lastTop != null) {
-          lastTop.children.add(sec);
-        } else {
-          roots.add(sec);
+  final chunks = <(int, String, String)>[]; // level, title, html
+  var pos = 0;
+  var level = 1;
+  var title = 'Introduction';
+  for (final m in headingRe.allMatches(body)) {
+    chunks.add((level, title, body.substring(pos, m.start)));
+    level = m.group(1)!.toLowerCase() == 'h2' ? 2 : 3;
+    title = _htmlToText(m.group(2)!);
+    pos = m.end;
+  }
+  chunks.add((level, title, body.substring(pos)));
+
+  final imgRe = RegExp(r'<img\b[^>]*>', caseSensitive: false);
+  final captionRe = RegExp(
+    r'<figcaption\b[^>]*>(.*?)</figcaption>|<(?:div|span|td)[^>]*class="[^"]*(?:gallerytext|thumbcaption|infobox-caption)[^"]*"[^>]*>(.*?)</(?:div|span|td)>',
+    dotAll: true,
+    caseSensitive: false,
+  );
+  final paraRe = RegExp(
+    r'<(p|li)\b[^>]*>(.*?)</\1>',
+    dotAll: true,
+    caseSensitive: false,
+  );
+
+  for (final (lvl, ttl, html) in chunks) {
+    if (lvl == 1) {
+      current = roots.first;
+    } else {
+      if (ttl.isEmpty) continue;
+      final sec = Section(ttl, lvl, []);
+      if (lvl == 2) {
+        roots.add(sec);
+        lastTop = sec;
+      } else if (lastTop != null) {
+        lastTop.children.add(sec);
+      } else {
+        roots.add(sec);
+      }
+      current = sec;
+    }
+    // Every image in the chunk, in order, with the nearest caption.
+    for (final img in imgRe.allMatches(html)) {
+      final tag = img.group(0)!;
+      final cls = (_attr(tag, 'class') ?? '').toLowerCase();
+      if (cls.contains('icon') || cls.contains('mw-file-element')) {
+        // mw-file-element is the normal article image class; only
+        // skip when it is also tiny (checked below).
+        if (cls.contains('icon')) continue;
+      }
+      final width = int.tryParse(_attr(tag, 'width') ?? '') ?? 0;
+      final height = int.tryParse(_attr(tag, 'height') ?? '') ?? 0;
+      if ((width > 0 && width < 60) || (height > 0 && height < 40)) {
+        continue; // icon / marker, not a photo
+      }
+      final url = _pickSrcset(
+        _attr(tag, 'srcset'),
+        _attr(tag, 'src') ?? _attr(tag, 'data-src'),
+      );
+      if (url.isEmpty) continue;
+      final urlWidth =
+          int.tryParse(RegExp(r'/(\d+)px-').firstMatch(url)?.group(1) ?? '') ??
+          0;
+      if (urlWidth > 0 && urlWidth < 60) continue;
+      var caption = '';
+      final ahead = html.substring(
+        img.end,
+        (img.end + 900).clamp(0, html.length),
+      );
+      final cap = captionRe.firstMatch(ahead);
+      if (cap != null) {
+        caption = _htmlToText(cap.group(1) ?? cap.group(2) ?? '');
+      }
+      if (caption.isEmpty) {
+        final alt = (_attr(tag, 'alt') ?? '').trim();
+        if (alt.length > 12 && !alt.toLowerCase().endsWith('.jpg')) {
+          caption = alt;
         }
-        current = sec;
-      case 'figure':
-        final imgTag = RegExp(
-          r'<img\b[^>]*>',
-          caseSensitive: false,
-        ).firstMatch(inner)?.group(0);
-        if (imgTag == null) break;
-        final width = int.tryParse(_attr(imgTag, 'width') ?? '') ?? 0;
-        if (width > 0 && width < 60) break; // icon, not a photo
-        final url = _pickSrcset(
-          _attr(imgTag, 'srcset'),
-          _attr(imgTag, 'src') ?? _attr(imgTag, 'data-src'),
-        );
-        final captionHtml = RegExp(
-          r'<figcaption\b[^>]*>(.*?)</figcaption>',
-          dotAll: true,
-          caseSensitive: false,
-        ).firstMatch(inner)?.group(1);
-        addImage(url, captionHtml == null ? '' : _htmlToText(captionHtml));
-      case 'p':
-      case 'li':
-        // A paragraph that only wraps an image still carries that image.
-        for (final img in RegExp(
-          r'<img\b[^>]*>',
-          caseSensitive: false,
-        ).allMatches(inner)) {
-          final tag = img.group(0)!;
-          final width = int.tryParse(_attr(tag, 'width') ?? '') ?? 0;
-          if (width >= 120) {
-            addImage(
-              _pickSrcset(
-                _attr(tag, 'srcset'),
-                _attr(tag, 'src') ?? _attr(tag, 'data-src'),
-              ),
-              '',
-            );
-          }
-        }
-        final text = _htmlToText(inner);
-        if (text.length < 2) break;
-        current.paragraphs.add(kind == 'li' ? '• $text' : text);
+      }
+      addImage(url, caption);
+    }
+    // Paragraphs and list items; skip figure-only and duplicates.
+    String? lastPara;
+    for (final m in paraRe.allMatches(html)) {
+      final text = _htmlToText(m.group(2)!);
+      if (text.length < 2 || text == lastPara) continue;
+      lastPara = text;
+      current.paragraphs.add(
+        m.group(1)!.toLowerCase() == 'li' ? '• $text' : text,
+      );
     }
   }
   roots.removeWhere(
@@ -437,6 +566,104 @@ class SearchHit {
   SearchHit(this.title, this.snippet);
   final String title;
   final String snippet;
+}
+
+/// All persisted user settings, one object end to end.
+class ReaderSettings {
+  ReaderSettings({
+    this.theme = 'light',
+    this.textScale = 1.0,
+    this.lang = 'en',
+    this.pdfQuality = 'standard',
+    this.pdfNaming = 'title',
+    this.downloadDirUri = '',
+    this.downloadDirName = '',
+    this.onboardingDone = false,
+    this.lineSpacing = 'normal',
+    this.bodySerif = false,
+    this.linkUnderline = true,
+    this.justify = false,
+    this.reduceAnimations = false,
+    this.showImages = true,
+    this.showFeatured = true,
+    this.showMostRead = true,
+    this.showOnThisDay = true,
+    this.openLastArticle = false,
+    this.savedView = 'list',
+    this.savedSort = 'recent',
+  });
+  String theme;
+  double textScale;
+  String lang;
+  String pdfQuality;
+  String pdfNaming;
+  String downloadDirUri;
+  String downloadDirName;
+  bool onboardingDone;
+  String lineSpacing; // compact | normal | relaxed
+  bool bodySerif;
+  bool linkUnderline;
+  bool justify;
+  bool reduceAnimations;
+  bool showImages;
+  bool showFeatured;
+  bool showMostRead;
+  bool showOnThisDay;
+  bool openLastArticle;
+  String savedView; // list | grid
+  String savedSort; // recent | oldest | title
+
+  double get lineHeight => switch (lineSpacing) {
+    'compact' => 1.35,
+    'relaxed' => 1.72,
+    _ => 1.52,
+  };
+
+  Map<String, dynamic> toJson() => {
+    'theme': theme,
+    'textScale': textScale,
+    'lang': lang,
+    'pdfQuality': pdfQuality,
+    'pdfNaming': pdfNaming,
+    'downloadDirUri': downloadDirUri,
+    'downloadDirName': downloadDirName,
+    'onboardingDone': onboardingDone,
+    'lineSpacing': lineSpacing,
+    'bodySerif': bodySerif,
+    'linkUnderline': linkUnderline,
+    'justify': justify,
+    'reduceAnimations': reduceAnimations,
+    'showImages': showImages,
+    'showFeatured': showFeatured,
+    'showMostRead': showMostRead,
+    'showOnThisDay': showOnThisDay,
+    'openLastArticle': openLastArticle,
+    'savedView': savedView,
+    'savedSort': savedSort,
+  };
+
+  factory ReaderSettings.fromJson(Map<String, dynamic> j) => ReaderSettings(
+    theme: (j['theme'] as String?) ?? 'light',
+    textScale: (j['textScale'] as num?)?.toDouble() ?? 1.0,
+    lang: (j['lang'] as String?) ?? 'en',
+    pdfQuality: (j['pdfQuality'] as String?) ?? 'standard',
+    pdfNaming: (j['pdfNaming'] as String?) ?? 'title',
+    downloadDirUri: (j['downloadDirUri'] as String?) ?? '',
+    downloadDirName: (j['downloadDirName'] as String?) ?? '',
+    onboardingDone: (j['onboardingDone'] as bool?) ?? false,
+    lineSpacing: (j['lineSpacing'] as String?) ?? 'normal',
+    bodySerif: (j['bodySerif'] as bool?) ?? false,
+    linkUnderline: (j['linkUnderline'] as bool?) ?? true,
+    justify: (j['justify'] as bool?) ?? false,
+    reduceAnimations: (j['reduceAnimations'] as bool?) ?? false,
+    showImages: (j['showImages'] as bool?) ?? true,
+    showFeatured: (j['showFeatured'] as bool?) ?? true,
+    showMostRead: (j['showMostRead'] as bool?) ?? true,
+    showOnThisDay: (j['showOnThisDay'] as bool?) ?? true,
+    openLastArticle: (j['openLastArticle'] as bool?) ?? false,
+    savedView: (j['savedView'] as String?) ?? 'list',
+    savedSort: (j['savedSort'] as String?) ?? 'recent',
+  );
 }
 
 // ---------------------------------------------------------------- storage
@@ -486,7 +713,7 @@ class Store {
 /// Central Wikipedia API configuration: hosts, headers, timeouts.
 class WikiApiConfig {
   static const userAgent =
-      'Wickora/1.0.2 (Android; contact: abybijo1978@gmail.com)';
+      'Wickora/1.5.0 (Android; contact: abybijo1978@gmail.com)';
   static const connectTimeout = Duration(seconds: 12);
   static const requestTimeout = Duration(seconds: 15);
   static const responseTimeout = Duration(seconds: 25);
@@ -506,15 +733,6 @@ class WikiApiException implements Exception {
       statusCode == null ? message : '$message (HTTP $statusCode)';
 }
 
-/// One endpoint result for Settings > API diagnostics.
-class ApiCheck {
-  const ApiCheck(this.name, this.ok, this.detail, this.millis);
-  final String name;
-  final bool ok;
-  final String detail;
-  final int millis;
-}
-
 class _CacheEntry<T> {
   _CacheEntry(this.value, this.at);
   final T value;
@@ -532,7 +750,14 @@ class WikiApi {
   // In-memory caches with TTLs; feed also serves stale while refreshing.
   static final _articleCache = <String, _CacheEntry<Article>>{};
   static final _searchCache = <String, _CacheEntry<List<SearchHit>>>{};
-  static final _feedCache = <String, _CacheEntry<(Article?, List<Article>)>>{};
+  static final _feedCache =
+      <String, _CacheEntry<(Article?, List<Article>, List<Article>)>>{};
+
+  static void clearCaches() {
+    _articleCache.clear();
+    _searchCache.clear();
+    _feedCache.clear();
+  }
 
   /// Bounded retry with backoff; retries network errors, 429 and 5xx.
   static Future<String> _getText(Uri uri, {String accept = '*/*'}) async {
@@ -602,28 +827,6 @@ class WikiApi {
   static String? _widenThumb(String? url, int width) {
     if (url == null) return null;
     return url.replaceFirstMapped(RegExp(r'/(\d+)px-'), (m) => '/${width}px-');
-  }
-
-  /// Live diagnostics for Settings > API: summary, search and feed.
-  static Future<List<ApiCheck>> diagnostics(String lang) async {
-    Future<ApiCheck> check(String name, Future<void> Function() run) async {
-      final sw = Stopwatch()..start();
-      try {
-        await run();
-        return ApiCheck(name, true, 'OK', sw.elapsedMilliseconds);
-      } catch (e) {
-        return ApiCheck(name, false, '$e', sw.elapsedMilliseconds);
-      }
-    }
-
-    return Future.wait([
-      check(
-        'Article summary',
-        () => _getJson(_rest(lang, 'page/summary/Moon')),
-      ),
-      check('Search', () => search(lang, 'Moon')),
-      check('Home feed', () => _fetchFeed(lang)),
-    ]);
   }
 
   static Future<List<SearchHit>> search(String lang, String query) async {
@@ -871,7 +1074,9 @@ class WikiApi {
   }
 
   /// Featured + most-read from the REST feed. Returns (featured, mostRead).
-  static Future<(Article?, List<Article>)> feed(String lang) async {
+  static Future<(Article?, List<Article>, List<Article>)> feed(
+    String lang,
+  ) async {
     final cached = _feedCache[lang];
     if (cached != null && cached.fresh(const Duration(minutes: 15))) {
       return cached.value;
@@ -884,7 +1089,9 @@ class WikiApi {
     return _fetchFeed(lang);
   }
 
-  static Future<(Article?, List<Article>)> _fetchFeed(String lang) async {
+  static Future<(Article?, List<Article>, List<Article>)> _fetchFeed(
+    String lang,
+  ) async {
     final now = DateTime.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final uri = _rest(
@@ -920,7 +1127,22 @@ class WikiApi {
         ),
       );
     }
-    final result = (featured, most);
+    final onThisDay = <Article>[];
+    final events = (data['onthisday'] as List?) ?? const [];
+    for (final e in events.take(5)) {
+      final pages = ((e as Map)['pages'] as List?) ?? const [];
+      if (pages.isEmpty) continue;
+      final m = pages.first as Map<String, dynamic>;
+      onThisDay.add(
+        Article(
+          title: (m['normalizedtitle'] ?? m['title']) as String,
+          lang: lang,
+          description: (m['description'] as String?) ?? '',
+          thumbnail: (m['thumbnail'] as Map?)?['source'] as String?,
+        ),
+      );
+    }
+    final result = (featured, most, onThisDay);
     _feedCache[lang] = _CacheEntry(result, DateTime.now());
     return result;
   }
@@ -988,7 +1210,14 @@ const _sansFallback = ['WickoraSansMl'];
 // ---------------------------------------------------------------- app
 
 class WickoraApp extends StatefulWidget {
-  const WickoraApp({super.key, this.debugInitialRecent});
+  const WickoraApp({
+    super.key,
+    this.debugInitialRecent,
+    this.debugSkipOnboarding = false,
+    this.debugForceOnboarding = false,
+  });
+  final bool debugSkipOnboarding;
+  final bool debugForceOnboarding;
 
   /// Test seam: seeds recent titles (may be an unmodifiable list,
   /// which must never break article navigation).
@@ -1000,15 +1229,19 @@ class WickoraApp extends StatefulWidget {
 class _WickoraAppState extends State<WickoraApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
   Store? _store;
-  ReadingTheme _theme = ReadingTheme.light;
-  double _textScale = 1.0;
-  String _lang = 'en';
-  String _pdfQuality = 'standard'; // standard | high
+  ReaderSettings _settings = ReaderSettings();
+  bool _booted = false;
   List<Article> _saved = [];
+  List<SavedFolder> _folders = [];
   List<String> _recent = [];
   int _tab = 0;
 
-  Palette get pal => Palette.of(_theme);
+  Palette get pal => Palette.of(
+    ReadingTheme.values.firstWhere(
+      (t) => t.name == _settings.theme,
+      orElse: () => ReadingTheme.light,
+    ),
+  );
 
   @override
   void initState() {
@@ -1016,10 +1249,22 @@ class _WickoraAppState extends State<WickoraApp> {
     if (widget.debugInitialRecent != null) {
       _recent = List<String>.of(widget.debugInitialRecent!);
     }
+    if (widget.debugSkipOnboarding || widget.debugForceOnboarding) {
+      _booted = true;
+      _settings.onboardingDone = !widget.debugForceOnboarding;
+    }
     _boot();
   }
 
   Future<void> _boot() async {
+    try {
+      await _bootInner();
+    } catch (_) {
+      if (mounted) setState(() => _booted = true);
+    }
+  }
+
+  Future<void> _bootInner() async {
     final store = await Store.open();
     final settings = await store.readJson('settings.json');
     final saved = await store.readJson('saved.json');
@@ -1027,54 +1272,105 @@ class _WickoraAppState extends State<WickoraApp> {
     if (!mounted) return;
     setState(() {
       _store = store;
-      _theme = ReadingTheme.values.firstWhere(
-        (t) => t.name == settings['theme'],
-        orElse: () => ReadingTheme.light,
-      );
-      _textScale = (settings['textScale'] as num?)?.toDouble() ?? 1.0;
-      _lang = (settings['lang'] as String?) ?? 'en';
-      _pdfQuality = (settings['pdfQuality'] as String?) ?? 'standard';
+      _settings = ReaderSettings.fromJson(settings);
+      if (widget.debugSkipOnboarding) _settings.onboardingDone = true;
+      if (widget.debugForceOnboarding) _settings.onboardingDone = false;
       _saved = List<Article>.of(
         ((saved['articles'] as List?) ?? const []).map(
           (e) => Article.fromJson(e as Map<String, dynamic>),
         ),
       );
-      // Mutable copy: _noteRecent removes/inserts. A cast of the
-      // const empty list is unmodifiable and threw on every tap.
+      _folders = List<SavedFolder>.of(
+        ((saved['folders'] as List?) ?? const [])
+            .map((e) => SavedFolder.fromJson(e as Map<String, dynamic>))
+            .where((f) => f.id.isNotEmpty),
+      );
       _recent = List<String>.of(
         widget.debugInitialRecent ??
             ((recent['titles'] as List?) ?? const []).cast<String>(),
       );
+      _booted = true;
     });
+    if (_settings.openLastArticle && _recent.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) openArticle(_recent.first);
+      });
+    }
   }
 
-  Future<void> _persistSettings() =>
-      _store?.writeJson('settings.json', {
-        'theme': _theme.name,
-        'textScale': _textScale,
-        'lang': _lang,
-        'pdfQuality': _pdfQuality,
-      }) ??
-      Future.value();
+  void _updateSettings(void Function(ReaderSettings) change) {
+    setState(() => change(_settings));
+    _store?.writeJson('settings.json', _settings.toJson());
+  }
 
   Future<void> _persistSaved() =>
       _store?.writeJson('saved.json', {
         'articles': _saved.map((a) => a.toJson()).toList(),
+        'folders': _folders.map((f) => f.toJson()).toList(),
       }) ??
       Future.value();
 
   bool isSaved(Article a) => _saved.any((s) => s.key == a.key);
 
-  void toggleSaved(Article a) {
+  /// Plain Save: Saved root. Returns true when now saved.
+  bool toggleSaved(Article a) {
+    final was = isSaved(a);
     setState(() {
-      if (isSaved(a)) {
+      if (was) {
         _saved.removeWhere((s) => s.key == a.key);
       } else {
         _saved.insert(
           0,
-          a.copyWith(savedAt: DateTime.now().millisecondsSinceEpoch),
+          a.copyWith(
+            savedAt: DateTime.now().millisecondsSinceEpoch,
+            clearFolder: true,
+          ),
         );
       }
+    });
+    _persistSaved();
+    return !was;
+  }
+
+  void addToFolder(Article a, String folderId) {
+    setState(() {
+      _saved.removeWhere((s) => s.key == a.key);
+      _saved.insert(
+        0,
+        a.copyWith(
+          savedAt: DateTime.now().millisecondsSinceEpoch,
+          folderId: folderId,
+        ),
+      );
+    });
+    _persistSaved();
+  }
+
+  String createFolder(String name) {
+    final id = 'f${DateTime.now().millisecondsSinceEpoch}';
+    setState(() => _folders = [..._folders, SavedFolder(id, name)]);
+    _persistSaved();
+    return id;
+  }
+
+  void renameFolder(String id, String name) {
+    setState(() {
+      _folders = [
+        for (final f in _folders)
+          if (f.id == id) SavedFolder(id, name) else f,
+      ];
+    });
+    _persistSaved();
+  }
+
+  void deleteFolder(String id) {
+    setState(() {
+      _folders = _folders.where((f) => f.id != id).toList();
+      // Articles in a deleted folder return to the Saved root.
+      _saved = [
+        for (final a in _saved)
+          if (a.folderId == id) a.copyWith(clearFolder: true) else a,
+      ];
     });
     _persistSaved();
   }
@@ -1094,34 +1390,60 @@ class _WickoraAppState extends State<WickoraApp> {
   }
 
   void openArticle(String title, {String? lang, Article? offline}) {
-    // Push first via the navigator key; bookkeeping after, so a
-    // storage/history failure can never swallow the tap.
     _navigatorKey.currentState?.push(
       MaterialPageRoute(
         builder: (_) => ArticlePage(
           title: title,
-          lang: lang ?? _lang,
+          lang: lang ?? _settings.lang,
           offline: offline,
           pal: pal,
-          textScale: _textScale,
-          pdfQuality: _pdfQuality,
+          settings: _settings,
           isSaved: isSaved,
           onToggleSaved: toggleSaved,
+          folders: _folders,
+          onAddToFolder: addToFolder,
+          onCreateFolder: createFolder,
           onOpen: openArticle,
-          onLanguage: () => setState(() {
-            _lang = _lang == 'en' ? 'ml' : 'en';
-            _persistSettings();
-          }),
-          onAppearance: () => setState(() => _tab = 3),
+          onSettings: _updateSettings,
         ),
       ),
     );
     _noteRecent(title);
   }
 
+  Future<void> _confirmLeave() async {
+    final p = pal;
+    final leave = await showDialog<bool>(
+      context: _navigatorKey.currentContext ?? context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: p.bg,
+        title: Text(
+          'Are you sure you want to leave?',
+          style: TextStyle(color: p.ink, fontWeight: FontWeight.w700),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Stay', style: TextStyle(color: p.muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(
+              'Leave',
+              style: TextStyle(color: p.ink, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (leave == true) SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = pal;
+    final reduceMotion =
+        _settings.reduceAnimations || MediaQuery.disableAnimationsOf(context);
     return MaterialApp(
       navigatorKey: _navigatorKey,
       title: 'Wickora',
@@ -1130,7 +1452,7 @@ class _WickoraAppState extends State<WickoraApp> {
         scaffoldBackgroundColor: p.bg,
         colorScheme: ColorScheme.fromSeed(
           seedColor: p.ink,
-          brightness: _theme == ReadingTheme.dark
+          brightness: _settings.theme == 'dark'
               ? Brightness.dark
               : Brightness.light,
           surface: p.bg,
@@ -1142,52 +1464,114 @@ class _WickoraAppState extends State<WickoraApp> {
         hoverColor: p.highlight,
         useMaterial3: true,
       ),
-      home: Builder(
-        builder: (context) {
-          final pages = [
-            HomePage(pal: p, lang: _lang, recent: _recent, onOpen: openArticle),
-            SearchPage(pal: p, lang: _lang, onOpen: openArticle),
-            SavedPage(
+      home: !_booted
+          ? Scaffold(
+              backgroundColor: p.bg,
+              body: Center(
+                child: Text(
+                  'W',
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontSize: 64,
+                    fontWeight: FontWeight.w700,
+                    color: p.ink,
+                  ),
+                ),
+              ),
+            )
+          : !_settings.onboardingDone
+          ? OnboardingPage(
               pal: p,
-              saved: _saved,
-              onOpen: (a) => openArticle(a.title, lang: a.lang, offline: a),
-              onRemove: toggleSaved,
+              onDone: () => _updateSettings((s) => s.onboardingDone = true),
+            )
+          : PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (didPop, _) {
+                if (didPop) return;
+                if (_tab != 0) {
+                  setState(() => _tab = 0);
+                } else {
+                  _confirmLeave();
+                }
+              },
+              child: Scaffold(
+                body: SafeArea(
+                  child: Stack(
+                    children: [
+                      for (var i = 0; i < 4; i++)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            ignoring: _tab != i,
+                            child: AnimatedOpacity(
+                              opacity: _tab == i ? 1 : 0,
+                              duration: reduceMotion
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              child: AnimatedSlide(
+                                offset: _tab == i || reduceMotion
+                                    ? Offset.zero
+                                    : const Offset(0, 0.015),
+                                duration: reduceMotion
+                                    ? Duration.zero
+                                    : const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                child: [
+                                  HomePage(
+                                    pal: p,
+                                    lang: _settings.lang,
+                                    recent: _recent,
+                                    onOpen: openArticle,
+                                    settings: _settings,
+                                  ),
+                                  SearchPage(
+                                    pal: p,
+                                    lang: _settings.lang,
+                                    onOpen: openArticle,
+                                  ),
+                                  SavedPage(
+                                    pal: p,
+                                    saved: _saved,
+                                    folders: _folders,
+                                    settings: _settings,
+                                    onSettings: _updateSettings,
+                                    onOpen: (a) => openArticle(
+                                      a.title,
+                                      lang: a.lang,
+                                      offline: a,
+                                    ),
+                                    onRemove: toggleSaved,
+                                    onCreateFolder: createFolder,
+                                    onRenameFolder: renameFolder,
+                                    onDeleteFolder: deleteFolder,
+                                  ),
+                                  SettingsPage(
+                                    pal: p,
+                                    settings: _settings,
+                                    onSettings: _updateSettings,
+                                    onClearHistory: () {
+                                      setState(() => _recent = []);
+                                      _store?.writeJson('recent.json', {
+                                        'titles': <String>[],
+                                      });
+                                    },
+                                  ),
+                                ][i],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                bottomNavigationBar: _WordNav(
+                  pal: p,
+                  index: _tab,
+                  labels: const ['Home', 'Search', 'Saved', 'Settings'],
+                  onTap: (i) => setState(() => _tab = i),
+                ),
+              ),
             ),
-            SettingsPage(
-              pal: p,
-              theme: _theme,
-              textScale: _textScale,
-              lang: _lang,
-              onTheme: (t) => setState(() {
-                _theme = t;
-                _persistSettings();
-              }),
-              onTextScale: (v) => setState(() {
-                _textScale = v;
-                _persistSettings();
-              }),
-              onLang: (l) => setState(() {
-                _lang = l;
-                _persistSettings();
-              }),
-              pdfQuality: _pdfQuality,
-              onPdfQuality: (q) => setState(() {
-                _pdfQuality = q;
-                _persistSettings();
-              }),
-            ),
-          ];
-          return Scaffold(
-            body: SafeArea(child: pages[_tab]),
-            bottomNavigationBar: _WordNav(
-              pal: p,
-              index: _tab,
-              labels: const ['Home', 'Search', 'Saved', 'Settings'],
-              onTap: (i) => setState(() => _tab = i),
-            ),
-          );
-        },
-      ),
     );
   }
 }
@@ -1313,10 +1697,12 @@ class HomePage extends StatefulWidget {
     required this.lang,
     required this.recent,
     required this.onOpen,
+    required this.settings,
   });
   final Palette pal;
   final String lang;
   final List<String> recent;
+  final ReaderSettings settings;
   final ValueChanged<String> onOpen;
   @override
   State<HomePage> createState() => _HomePageState();
@@ -1325,6 +1711,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   Article? _featured;
   List<Article> _most = [];
+  List<Article> _onThisDay = [];
   String? _error;
   bool _loading = true;
 
@@ -1401,11 +1788,12 @@ class _HomePageState extends State<HomePage> {
       _error = null;
     });
     try {
-      final (featured, most) = await WikiApi.feed(widget.lang);
+      final (featured, most, onThisDay) = await WikiApi.feed(widget.lang);
       if (!mounted) return;
       setState(() {
         _featured = featured;
         _most = most;
+        _onThisDay = onThisDay;
         _loading = false;
       });
     } catch (e) {
@@ -1525,7 +1913,7 @@ class _HomePageState extends State<HomePage> {
             ),
           )
         else ...[
-          if (_featured != null) ...[
+          if (widget.settings.showFeatured && _featured != null) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 30, 24, 12),
               child: Text(
@@ -1549,7 +1937,8 @@ class _HomePageState extends State<HomePage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      if (_featured!.thumbnail != null)
+                      if (widget.settings.showImages &&
+                          _featured!.thumbnail != null)
                         Image.network(
                           _featured!.thumbnail!,
                           height: 190,
@@ -1610,7 +1999,7 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
           ],
-          if (_most.isNotEmpty) ...[
+          if (widget.settings.showMostRead && _most.isNotEmpty) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
               child: Text(
@@ -1628,10 +2017,32 @@ class _HomePageState extends State<HomePage> {
                 pal: pal,
                 title: a.title,
                 note: a.description,
-                thumbnail: a.thumbnail,
+                thumbnail: widget.settings.showImages ? a.thumbnail : null,
                 onTap: () => widget.onOpen(a.title),
               ),
           ],
+        ],
+        if (widget.settings.showOnThisDay && _onThisDay.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
+            child: Text(
+              'ON THIS DAY',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: pal.muted,
+              ),
+            ),
+          ),
+          for (final a in _onThisDay)
+            _ArticleRow(
+              pal: pal,
+              title: a.title,
+              note: a.description,
+              thumbnail: widget.settings.showImages ? a.thumbnail : null,
+              onTap: () => widget.onOpen(a.title),
+            ),
         ],
         if (widget.recent.isNotEmpty) ...[
           Padding(
@@ -1864,78 +2275,337 @@ class _SearchPageState extends State<SearchPage> {
 
 // ---------------------------------------------------------------- saved
 
-class SavedPage extends StatelessWidget {
+class SavedPage extends StatefulWidget {
   const SavedPage({
     super.key,
     required this.pal,
     required this.saved,
+    required this.folders,
+    required this.settings,
+    required this.onSettings,
     required this.onOpen,
     required this.onRemove,
+    required this.onCreateFolder,
+    required this.onRenameFolder,
+    required this.onDeleteFolder,
   });
   final Palette pal;
   final List<Article> saved;
+  final List<SavedFolder> folders;
+  final ReaderSettings settings;
+  final void Function(void Function(ReaderSettings)) onSettings;
   final ValueChanged<Article> onOpen;
-  final ValueChanged<Article> onRemove;
-
+  final bool Function(Article) onRemove;
+  final String Function(String) onCreateFolder;
+  final void Function(String, String) onRenameFolder;
+  final ValueChanged<String> onDeleteFolder;
   @override
-  Widget build(BuildContext context) {
-    return ListView(
-      children: [
-        _pageHeader(pal, 'Saved', 'Kept on this phone. Read offline.'),
-        if (saved.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
+  State<SavedPage> createState() => _SavedPageState();
+}
+
+class _SavedPageState extends State<SavedPage> {
+  String? _openFolderId; // null = root view
+
+  Palette get pal => widget.pal;
+
+  Future<String?> _folderNameDialog(String title, [String initial = '']) {
+    final controller = TextEditingController(text: initial);
+    return showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: pal.bg,
+        title: Text(
+          title,
+          style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: TextStyle(color: pal.ink),
+          decoration: InputDecoration(
+            hintText: 'Folder name',
+            hintStyle: TextStyle(color: pal.muted),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('Cancel', style: TextStyle(color: pal.muted)),
+          ),
+          TextButton(
+            onPressed: () =>
+                Navigator.of(dialogContext).pop(controller.text.trim()),
             child: Text(
-              'Nothing saved yet. Open an article and tap Save.',
-              style: TextStyle(fontSize: 16, height: 1.45, color: pal.muted),
+              'Save folder',
+              style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
             ),
           ),
-        for (final a in saved)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-            child: Row(
+        ],
+      ),
+    );
+  }
+
+  Widget _articleTile(Article a, {required bool grid}) {
+    final title = Text(
+      a.title,
+      maxLines: grid ? 3 : 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontFamily: _serif,
+        fontFamilyFallback: _serifFallback,
+        fontSize: grid ? 19 : 22,
+        fontWeight: FontWeight.w700,
+        color: pal.ink,
+      ),
+    );
+    final meta = Text(
+      languageName(a.lang),
+      style: TextStyle(fontSize: 14, color: pal.muted),
+    );
+    final remove = InkWell(
+      onTap: () => widget.onRemove(a),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Text(
+          'Remove',
+          style: TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+            color: pal.ink,
+            decoration: TextDecoration.underline,
+            decorationColor: pal.muted,
+          ),
+        ),
+      ),
+    );
+    if (grid) {
+      return Container(
+        decoration: BoxDecoration(
+          color: pal.highlight,
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: () => widget.onOpen(a),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: () => onOpen(a),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          a.title,
-                          style: TextStyle(
-                            fontFamily: _serif,
-                            fontFamilyFallback: _serifFallback,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                            color: pal.ink,
-                          ),
-                        ),
-                        Text(
-                          a.lang == 'ml' ? 'Malayalam' : 'English',
-                          style: TextStyle(fontSize: 14, color: pal.muted),
-                        ),
-                      ],
+                if (widget.settings.showImages && a.thumbnail != null) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.network(
+                      a.thumbnail!,
+                      height: 84,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                     ),
                   ),
-                ),
-                InkWell(
-                  onTap: () => onRemove(a),
-                  child: Text(
-                    'Remove',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: pal.ink,
-                      decoration: TextDecoration.underline,
-                      decorationColor: pal.muted,
-                    ),
-                  ),
-                ),
+                  const SizedBox(height: 12),
+                ],
+                title,
+                const SizedBox(height: 4),
+                meta,
+                const Spacer(),
+                Align(alignment: Alignment.centerLeft, child: remove),
               ],
             ),
           ),
-        const SizedBox(height: 36),
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              onTap: () => widget.onOpen(a),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [title, meta],
+              ),
+            ),
+          ),
+          remove,
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final grid = widget.settings.savedView == 'grid';
+    final sort = widget.settings.savedSort;
+    final openFolder = _openFolderId == null
+        ? null
+        : widget.folders.where((f) => f.id == _openFolderId).firstOrNull;
+    final articles = sortSaved(
+      widget.saved.where((a) => a.folderId == _openFolderId).toList(),
+      sort,
+    );
+    return ListView(
+      children: [
+        _pageHeader(
+          pal,
+          openFolder?.name ?? 'Saved',
+          openFolder == null
+              ? 'Kept on this phone. Read offline.'
+              : 'Folder inside Saved.',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              if (openFolder != null)
+                _wordButton(
+                  pal,
+                  'Back to Saved',
+                  () => setState(() => _openFolderId = null),
+                  filled: false,
+                ),
+              _wordButton(pal, 'New folder', () async {
+                final name = await _folderNameDialog('New folder');
+                if (name != null && name.isNotEmpty) {
+                  widget.onCreateFolder(name);
+                }
+              }, filled: false),
+              _wordButton(
+                pal,
+                grid ? 'List view' : 'Grid view',
+                () => widget.onSettings(
+                  (s) => s.savedView = grid ? 'list' : 'grid',
+                ),
+                filled: false,
+              ),
+              for (final (value, label) in const [
+                ('recent', 'Recent'),
+                ('title', 'Title A–Z'),
+                ('oldest', 'Oldest'),
+              ])
+                _wordButton(
+                  pal,
+                  label,
+                  () => widget.onSettings((s) => s.savedSort = value),
+                  filled: sort == value,
+                ),
+            ],
+          ),
+        ),
+        if (openFolder == null && widget.folders.isNotEmpty) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 30, 24, 6),
+            child: Text(
+              'FOLDERS',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: pal.muted,
+              ),
+            ),
+          ),
+          for (final f in widget.folders)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+              child: Row(
+                children: [
+                  Icon(Icons.folder_outlined, color: pal.ink),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => setState(() => _openFolderId = f.id),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            f.name,
+                            style: TextStyle(
+                              fontFamily: _serif,
+                              fontSize: 21,
+                              fontWeight: FontWeight.w700,
+                              color: pal.ink,
+                            ),
+                          ),
+                          Text(
+                            '${widget.saved.where((a) => a.folderId == f.id).length} articles',
+                            style: TextStyle(fontSize: 14, color: pal.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () async {
+                      final name = await _folderNameDialog(
+                        'Rename folder',
+                        f.name,
+                      );
+                      if (name != null && name.isNotEmpty) {
+                        widget.onRenameFolder(f.id, name);
+                      }
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Text(
+                        'Rename',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: pal.ink,
+                        ),
+                      ),
+                    ),
+                  ),
+                  InkWell(
+                    onTap: () => widget.onDeleteFolder(f.id),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Text(
+                        'Delete',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: pal.muted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+        if (articles.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
+            child: Text(
+              openFolder == null
+                  ? 'Nothing saved yet. Open an article and tap Save.'
+                  : 'This folder is empty. Use Add to folder on an article.',
+              style: TextStyle(fontSize: 16, height: 1.45, color: pal.muted),
+            ),
+          )
+        else if (grid)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+            child: GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
+                childAspectRatio: 0.78,
+              ),
+              itemCount: articles.length,
+              itemBuilder: (_, i) => _articleTile(articles[i], grid: true),
+            ),
+          )
+        else
+          for (final a in articles) _articleTile(a, grid: false),
+        const SizedBox(height: 40),
       ],
     );
   }
@@ -1947,43 +2617,22 @@ class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.pal,
-    required this.theme,
-    required this.textScale,
-    required this.lang,
-    required this.onTheme,
-    required this.onTextScale,
-    required this.onLang,
-    required this.pdfQuality,
-    required this.onPdfQuality,
+    required this.settings,
+    required this.onSettings,
+    required this.onClearHistory,
   });
   final Palette pal;
-  final ReadingTheme theme;
-  final double textScale;
-  final String lang;
-  final ValueChanged<ReadingTheme> onTheme;
-  final ValueChanged<double> onTextScale;
-  final ValueChanged<String> onLang;
-
-  /// standard | high — image width used in downloaded PDFs.
-  final String pdfQuality;
-  final ValueChanged<String> onPdfQuality;
-
+  final ReaderSettings settings;
+  final void Function(void Function(ReaderSettings)) onSettings;
+  final VoidCallback onClearHistory;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
   String _storageStatus = 'Checking…';
-  bool _testingApi = false;
-  List<ApiCheck> _apiChecks = const [];
-
   Palette get pal => widget.pal;
-  ReadingTheme get theme => widget.theme;
-  double get textScale => widget.textScale;
-  String get lang => widget.lang;
-  ValueChanged<ReadingTheme> get onTheme => widget.onTheme;
-  ValueChanged<double> get onTextScale => widget.onTextScale;
-  ValueChanged<String> get onLang => widget.onLang;
+  ReaderSettings get s => widget.settings;
 
   @override
   void initState() {
@@ -2017,20 +2666,6 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  Future<void> _testApi() async {
-    setState(() {
-      _testingApi = true;
-      _apiChecks = const [];
-    });
-    final checks = await WikiApi.diagnostics(lang);
-    if (mounted) {
-      setState(() {
-        _testingApi = false;
-        _apiChecks = checks;
-      });
-    }
-  }
-
   Future<void> _requestStorage() async {
     String? status;
     try {
@@ -2040,21 +2675,16 @@ class _SettingsPageState extends State<SettingsPage> {
     }
     if (!mounted) return;
     setState(() => _storageStatus = _statusText(status));
-    // Never silent: always explain the result, with next actions.
     final explanation = switch (status) {
       'not_needed' =>
         'This Android version grants Wickora access to '
             'Downloads/Wickora automatically, so there is no '
             'permission popup to show. PDFs save there directly.',
       'granted' =>
-        'Storage permission is granted. PDFs save to '
-            'Downloads/Wickora.',
+        'Storage permission is granted. PDFs save to Downloads/Wickora.',
       'denied' =>
-        'Storage permission was denied. You can grant it in '
-            'app settings, or test the download folder below.',
-      _ =>
-        'Storage status could not be read here. You can open '
-            'app settings or test the download folder below.',
+        'Storage permission was denied. You can grant it in app settings.',
+      _ => 'Storage status could not be read here. Open app settings.',
     };
     await showDialog<void>(
       context: context,
@@ -2072,27 +2702,9 @@ class _SettingsPageState extends State<SettingsPage> {
           TextButton(
             onPressed: () async {
               Navigator.of(dialogContext).pop();
-              await _testDownloadFolder();
-            },
-            child: Text(
-              'Test download folder',
-              style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
-            ),
-          ),
-          TextButton(
-            onPressed: () async {
-              Navigator.of(dialogContext).pop();
               try {
                 await _channel.invokeMethod('openAppSettings');
-              } catch (_) {
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Could not open app settings.'),
-                    ),
-                  );
-                }
-              }
+              } catch (_) {}
             },
             child: Text(
               'Open app settings',
@@ -2108,73 +2720,133 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Future<void> _testDownloadFolder() async {
+  Future<void> _pickDownloadDir() async {
     try {
-      final name = await _channel.invokeMethod<String>('testDownloadFolder');
-      if (mounted) {
-        setState(
-          () => _storageStatus =
-              'Download folder works: wrote $name to Downloads/Wickora.',
-        );
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download folder works: $name saved.')),
-        );
+      final picked = await _channel.invokeMapMethod<String, String>(
+        'pickDownloadDirectory',
+      );
+      if (picked != null && (picked['uri'] ?? '').isNotEmpty) {
+        widget.onSettings((st) {
+          st.downloadDirUri = picked['uri']!;
+          st.downloadDirName = picked['name'] ?? 'Chosen folder';
+        });
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        setState(() => _storageStatus = 'Download folder test failed. $e');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download folder test failed. $e')),
+          const SnackBar(content: Text('Could not open the folder picker.')),
         );
       }
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    Widget label(String t) => Padding(
-      padding: const EdgeInsets.fromLTRB(24, 30, 24, 14),
-      child: Text(
-        t,
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 1.4,
-          color: pal.muted,
-        ),
+  Widget _label(String t) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 34, 24, 14),
+    child: Text(
+      t,
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        letterSpacing: 1.4,
+        color: pal.muted,
+      ),
+    ),
+  );
+
+  Widget _choices(
+    List<(String, String)> options,
+    String current,
+    ValueChanged<String> onPick,
+  ) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 24),
+    child: Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      children: [
+        for (final (value, label) in options)
+          _wordButton(
+            pal,
+            label,
+            () => onPick(value),
+            filled: current == value,
+          ),
+      ],
+    ),
+  );
+
+  Widget _toggle(String title, String sub, bool value, ValueChanged<bool> set) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w700,
+                    color: pal.ink,
+                  ),
+                ),
+                if (sub.isNotEmpty)
+                  Text(
+                    sub,
+                    style: TextStyle(
+                      fontSize: 14,
+                      height: 1.4,
+                      color: pal.muted,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          _wordButton(
+            pal,
+            value ? 'On' : 'Off',
+            () => set(!value),
+            filled: value,
+          ),
+        ],
       ),
     );
+  }
+
+  Widget _note(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+    child: Text(
+      text,
+      style: TextStyle(fontSize: 15, height: 1.5, color: pal.muted),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
     return ListView(
       children: [
         _pageHeader(pal, 'Settings', 'Reading, your way.'),
-        label('THEME'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Wrap(
-            spacing: 12,
-            children: [
-              _wordButton(
-                pal,
-                'Light',
-                () => onTheme(ReadingTheme.light),
-                filled: theme == ReadingTheme.light,
-              ),
-              _wordButton(
-                pal,
-                'Sepia',
-                () => onTheme(ReadingTheme.sepia),
-                filled: theme == ReadingTheme.sepia,
-              ),
-              _wordButton(
-                pal,
-                'Dark',
-                () => onTheme(ReadingTheme.dark),
-                filled: theme == ReadingTheme.dark,
-              ),
-            ],
-          ),
+        _label('APPEARANCE'),
+        _choices(
+          const [('light', 'Light'), ('sepia', 'Sepia'), ('dark', 'Dark')],
+          s.theme,
+          (v) => widget.onSettings((st) => st.theme = v),
         ),
-        label('TEXT SIZE'),
+        _toggle(
+          'Reduce animations',
+          'Calmer tab and scrolling motion.',
+          s.reduceAnimations,
+          (v) => widget.onSettings((st) => st.reduceAnimations = v),
+        ),
+        _toggle(
+          'Show images',
+          'Turn off to save data.',
+          s.showImages,
+          (v) => widget.onSettings((st) => st.showImages = v),
+        ),
+        _label('READING'),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 24),
           child: Row(
@@ -2182,12 +2854,12 @@ class _SettingsPageState extends State<SettingsPage> {
               Text('A', style: TextStyle(fontSize: 15, color: pal.ink)),
               Expanded(
                 child: Slider(
-                  value: textScale,
+                  value: s.textScale,
                   min: 0.85,
                   max: 1.35,
                   divisions: 10,
                   activeColor: pal.ink,
-                  onChanged: onTextScale,
+                  onChanged: (v) => widget.onSettings((st) => st.textScale = v),
                 ),
               ),
               Text(
@@ -2206,153 +2878,392 @@ class _SettingsPageState extends State<SettingsPage> {
           child: Text(
             'The Moon is the only natural satellite of Earth.',
             style: TextStyle(
-              fontSize: 18 * textScale,
-              height: 1.5,
+              fontFamily: s.bodySerif ? _serif : null,
+              fontSize: 18 * s.textScale,
+              height: s.lineHeight,
               color: pal.ink,
             ),
           ),
         ),
-        label('LANGUAGE'),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Wrap(
-            spacing: 12,
-            children: [
-              _wordButton(
-                pal,
-                'English',
-                () => onLang('en'),
-                filled: lang == 'en',
-              ),
-              _wordButton(
-                pal,
-                'Malayalam',
-                () => onLang('ml'),
-                filled: lang == 'ml',
-              ),
-            ],
-          ),
+        _note('Line spacing'),
+        _choices(
+          const [
+            ('compact', 'Compact'),
+            ('normal', 'Normal'),
+            ('relaxed', 'Relaxed'),
+          ],
+          s.lineSpacing,
+          (v) => widget.onSettings((st) => st.lineSpacing = v),
         ),
-        label('DOWNLOADS'),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-          child: Text(
-            'PDF image quality',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-              color: pal.ink,
-            ),
-          ),
+        _note('Body font'),
+        _choices(
+          const [('sans', 'Sans'), ('serif', 'Serif')],
+          s.bodySerif ? 'serif' : 'sans',
+          (v) => widget.onSettings((st) => st.bodySerif = v == 'serif'),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Wrap(
-            spacing: 12,
-            children: [
-              _wordButton(
-                pal,
-                'Standard',
-                () => widget.onPdfQuality('standard'),
-                filled: widget.pdfQuality == 'standard',
-              ),
-              _wordButton(
-                pal,
-                'High',
-                () => widget.onPdfQuality('high'),
-                filled: widget.pdfQuality == 'high',
-              ),
-            ],
-          ),
+        _toggle(
+          'Link underlines',
+          'Quiet grey underline on article links.',
+          s.linkUnderline,
+          (v) => widget.onSettings((st) => st.linkUnderline = v),
+        ),
+        _toggle(
+          'Justify text',
+          'Straight edges on both sides.',
+          s.justify,
+          (v) => widget.onSettings((st) => st.justify = v),
+        ),
+        _label('HOME'),
+        _toggle(
+          'Featured article',
+          '',
+          s.showFeatured,
+          (v) => widget.onSettings((st) => st.showFeatured = v),
+        ),
+        _toggle(
+          'Most read today',
+          '',
+          s.showMostRead,
+          (v) => widget.onSettings((st) => st.showMostRead = v),
+        ),
+        _toggle(
+          'On this day',
+          '',
+          s.showOnThisDay,
+          (v) => widget.onSettings((st) => st.showOnThisDay = v),
+        ),
+        _toggle(
+          'Open last article on launch',
+          'Return to your most recent article.',
+          s.openLastArticle,
+          (v) => widget.onSettings((st) => st.openLastArticle = v),
+        ),
+        _label('LANGUAGE'),
+        _note(
+          'Current: ${languageName(s.lang)} (${WikiApiConfig.host(s.lang)})',
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
-          child: Text(
-            widget.pdfQuality == 'high'
-                ? 'High uses wider images in PDFs. Bigger files, '
-                      'sharper print.'
-                : 'Standard keeps PDF files smaller with clear images.',
-            style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
-          child: Text(
-            'Download location: Downloads/Wickora',
-            style: TextStyle(fontSize: 16, color: pal.ink),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
             children: [
-              Text(
-                'Storage permission',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: pal.ink,
+              for (final (code, name, native) in wikiLanguages)
+                _wordButton(
+                  pal,
+                  native == name ? name : '$name · $native',
+                  () => widget.onSettings((st) => st.lang = code),
+                  filled: s.lang == code,
                 ),
+            ],
+          ),
+        ),
+        _label('SAVED'),
+        _note('Default view'),
+        _choices(
+          const [('list', 'List'), ('grid', 'Grid')],
+          s.savedView,
+          (v) => widget.onSettings((st) => st.savedView = v),
+        ),
+        _note('Default sort'),
+        _choices(
+          const [
+            ('recent', 'Recent'),
+            ('title', 'Title A–Z'),
+            ('oldest', 'Oldest'),
+          ],
+          s.savedSort,
+          (v) => widget.onSettings((st) => st.savedSort = v),
+        ),
+        _label('DOWNLOADS'),
+        _note('PDF image quality'),
+        _choices(
+          const [('standard', 'Standard'), ('high', 'High')],
+          s.pdfQuality,
+          (v) => widget.onSettings((st) => st.pdfQuality = v),
+        ),
+        _note('PDF file naming'),
+        _choices(
+          const [
+            ('title', 'Article title'),
+            ('titleWickora', 'Title - Wickora'),
+            ('wickoraTitle', 'Wickora - Title'),
+          ],
+          s.pdfNaming,
+          (v) => widget.onSettings((st) => st.pdfNaming = v),
+        ),
+        _note(
+          s.downloadDirUri.isEmpty
+              ? 'Download folder: Downloads/Wickora'
+              : 'Download folder: ${s.downloadDirName}',
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+          child: Wrap(
+            spacing: 10,
+            children: [
+              _wordButton(
+                pal,
+                'Change download folder',
+                _pickDownloadDir,
+                filled: false,
               ),
-              const SizedBox(height: 6),
-              Text(
-                _storageStatus,
-                style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
-              ),
-              const SizedBox(height: 14),
+              if (s.downloadDirUri.isNotEmpty)
+                _wordButton(
+                  pal,
+                  'Use Downloads/Wickora',
+                  () => widget.onSettings((st) {
+                    st.downloadDirUri = '';
+                    st.downloadDirName = '';
+                  }),
+                  filled: false,
+                ),
+            ],
+          ),
+        ),
+        _label('STORAGE'),
+        _note(_storageStatus),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+          child: Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
               _wordButton(
                 pal,
                 'Request storage permission',
                 _requestStorage,
                 filled: false,
               ),
+              _wordButton(pal, 'Clear cache', () {
+                WikiApi.clearCaches();
+                PaintingBinding.instance.imageCache.clear();
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('Cache cleared.')));
+              }, filled: false),
+              _wordButton(pal, 'Clear reading history', () {
+                widget.onClearHistory();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Reading history cleared.')),
+                );
+              }, filled: false),
             ],
           ),
         ),
-        label('API'),
+        _label('ABOUT'),
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
-          child: Text(
-            'Live data comes from ${WikiApiConfig.host(lang)} '
-            '(official Wikipedia API).',
-            style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: pal.pill,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'W',
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontSize: 42,
+                    fontWeight: FontWeight.w700,
+                    color: pal.onPill,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Wickora',
+                style: TextStyle(
+                  fontFamily: _serif,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w700,
+                  color: pal.ink,
+                ),
+              ),
+              Text(
+                'Version 1.5.0',
+                style: TextStyle(fontSize: 15, color: pal.muted),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'About the application\n\n'
+                'Wickora is a calm Wikipedia reader: forty-character '
+                'lines, quiet underlined links, Contents as the main '
+                'labelled action, saved folders for offline reading, '
+                'and clean PDF downloads with no watermark.\n\n'
+                'Licences\n\n'
+                'Article content comes from Wikipedia and is available '
+                'under the Creative Commons Attribution-ShareAlike '
+                'licence (CC BY-SA). Wickora is an independent reader, '
+                'not affiliated with Wikipedia or the Wikimedia '
+                'Foundation. Bundled fonts (Lora, Noto Serif Malayalam, '
+                'Noto Sans Malayalam) are under the SIL Open Font '
+                'Licence.',
+                style: TextStyle(fontSize: 15, height: 1.55, color: pal.ink),
+              ),
+              const SizedBox(height: 22),
+              Text(
+                'About the developer',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: pal.ink,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Built by Aby Bijo.\n\n'
+                'Inspiration: Mahsa Nasiri\'s Wikipedia redesign '
+                'concept — line length around forty characters, quiet '
+                'underline links, and a word label for the main action.',
+                style: TextStyle(fontSize: 15, height: 1.55, color: pal.ink),
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  _wordButton(pal, 'Inspiration reel', () async {
+                    try {
+                      await _channel.invokeMethod('openUrl', {
+                        'url': 'https://www.instagram.com/reel/Dhn0woGvz9K/',
+                      });
+                    } catch (_) {}
+                  }, filled: false),
+                  _wordButton(
+                    pal,
+                    'Replay onboarding',
+                    () => widget.onSettings((st) => st.onboardingDone = false),
+                    filled: false,
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: _wordButton(
-              pal,
-              _testingApi ? 'Testing…' : 'Test Wikipedia connection',
-              _testingApi ? () {} : _testApi,
-              filled: false,
-            ),
-          ),
-        ),
-        for (final check in _apiChecks)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
-            child: Text(
-              '${check.ok ? '✓' : '✗'} ${check.name}: ${check.detail} '
-              '(${check.millis} ms)',
-              style: TextStyle(fontSize: 15, height: 1.45, color: pal.ink),
-            ),
-          ),
-        label('ABOUT'),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 40),
-          child: Text(
-            'Wickora is an independent reader, not affiliated with '
-            'Wikipedia or the Wikimedia Foundation. Article content '
-            'comes from Wikipedia and is available under CC BY-SA.\n\n'
-            'Design inspired by Mahsa Nasiri\'s Wikipedia redesign '
-            'concept. Built by Aby Bijo.',
-            style: TextStyle(fontSize: 15, height: 1.55, color: pal.muted),
-          ),
-        ),
+        const SizedBox(height: 48),
       ],
+    );
+  }
+}
+
+// ---------------------------------------------------------------- onboarding
+
+class OnboardingPage extends StatefulWidget {
+  const OnboardingPage({super.key, required this.pal, required this.onDone});
+  final Palette pal;
+  final VoidCallback onDone;
+  @override
+  State<OnboardingPage> createState() => _OnboardingPageState();
+}
+
+class _OnboardingPageState extends State<OnboardingPage> {
+  int _page = 0;
+  static const _pages = [
+    (
+      'Wickora',
+      'Wikipedia, made calm to read. Lines near forty characters, '
+          'quiet underlined links, and Contents as the main action.',
+    ),
+    (
+      'Read your way',
+      'Light, sepia and dark themes, text size from the article '
+          'itself, and thirty Wikipedia languages.',
+    ),
+    (
+      'Keep what matters',
+      'Save articles into folders for offline reading, and download '
+          'clean PDFs with every image — no watermark.',
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = widget.pal;
+    final (title, body) = _pages[_page];
+    return Scaffold(
+      backgroundColor: pal.bg,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(28, 40, 28, 32),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 76,
+                height: 76,
+                decoration: BoxDecoration(
+                  color: pal.pill,
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'W',
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontSize: 44,
+                    fontWeight: FontWeight.w700,
+                    color: pal.onPill,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                title,
+                style: TextStyle(
+                  fontFamily: _serif,
+                  fontSize: 42,
+                  fontWeight: FontWeight.w700,
+                  color: pal.ink,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                body,
+                style: TextStyle(fontSize: 18, height: 1.55, color: pal.ink),
+              ),
+              const SizedBox(height: 28),
+              Row(
+                children: [
+                  for (var i = 0; i < _pages.length; i++)
+                    Container(
+                      width: i == _page ? 26 : 8,
+                      height: 8,
+                      margin: const EdgeInsets.only(right: 8),
+                      decoration: BoxDecoration(
+                        color: i == _page ? pal.ink : pal.faint,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                ],
+              ),
+              const Spacer(),
+              Row(
+                children: [
+                  _wordButton(pal, 'Skip', widget.onDone, filled: false),
+                  const Spacer(),
+                  _wordButton(
+                    pal,
+                    _page == _pages.length - 1 ? 'Start reading' : 'Next',
+                    () {
+                      if (_page == _pages.length - 1) {
+                        widget.onDone();
+                      } else {
+                        setState(() => _page++);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2368,13 +3279,14 @@ class ArticlePage extends StatefulWidget {
     required this.lang,
     this.offline,
     required this.pal,
-    required this.textScale,
-    this.pdfQuality = 'standard',
+    required this.settings,
     required this.isSaved,
     required this.onToggleSaved,
+    required this.folders,
+    required this.onAddToFolder,
+    required this.onCreateFolder,
     required this.onOpen,
-    required this.onLanguage,
-    required this.onAppearance,
+    required this.onSettings,
     this.debugStayLoading = false,
   });
 
@@ -2384,15 +3296,14 @@ class ArticlePage extends StatefulWidget {
   final String lang;
   final Article? offline;
   final Palette pal;
-  final double textScale;
-
-  /// standard | high — from Settings > Downloads.
-  final String pdfQuality;
+  final ReaderSettings settings;
   final bool Function(Article) isSaved;
-  final ValueChanged<Article> onToggleSaved;
+  final bool Function(Article) onToggleSaved;
+  final List<SavedFolder> folders;
+  final void Function(Article, String) onAddToFolder;
+  final String Function(String) onCreateFolder;
   final OpenArticle onOpen;
-  final VoidCallback onLanguage;
-  final VoidCallback onAppearance;
+  final void Function(void Function(ReaderSettings)) onSettings;
   @override
   State<ArticlePage> createState() => _ArticlePageState();
 }
@@ -2403,7 +3314,9 @@ class _ArticlePageState extends State<ArticlePage> {
   bool _savingPdf = false;
   String? _error;
   final _scroll = ScrollController();
-  final Map<String, GlobalKey> _keys = {};
+  final Map<Section, GlobalKey> _keys = {};
+  bool _showTextCapsule = false;
+  String _selectedText = '';
   String _current = 'Introduction';
 
   @override
@@ -2428,9 +3341,9 @@ class _ArticlePageState extends State<ArticlePage> {
     _sections = a.sections.isNotEmpty ? a.sections : parseSections(a.extract);
     _keys.clear();
     for (final s in _sections) {
-      _keys[s.title] = GlobalKey();
+      _keys[s] = GlobalKey();
       for (final c in s.children) {
-        _keys[c.title] = GlobalKey();
+        _keys[c] = GlobalKey();
       }
     }
     if (_sections.isNotEmpty) _current = _sections.first.title;
@@ -2467,7 +3380,7 @@ class _ArticlePageState extends State<ArticlePage> {
   void _trackCurrent() {
     String? found;
     for (final s in _sections) {
-      final ctx = _keys[s.title]?.currentContext;
+      final ctx = _keys[s]?.currentContext;
       if (ctx == null) continue;
       final box = ctx.findRenderObject() as RenderBox?;
       if (box == null || !box.attached) continue;
@@ -2479,17 +3392,27 @@ class _ArticlePageState extends State<ArticlePage> {
     }
   }
 
-  void _jumpTo(String title) {
-    final ctx = _keys[title]?.currentContext;
-    if (ctx != null) {
-      Scrollable.ensureVisible(
-        ctx,
-        duration: const Duration(milliseconds: 450),
-        curve: Curves.easeOutCubic,
-        alignment: 0.04,
-      );
-      setState(() => _current = title);
+  void _jumpTo(Section section) {
+    setState(() => _current = section.title);
+    var attempts = 0;
+    void tryJump() {
+      if (!mounted) return;
+      final ctx = _keys[section]?.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: widget.settings.reduceAnimations
+              ? Duration.zero
+              : const Duration(milliseconds: 450),
+          curve: Curves.easeOutCubic,
+          alignment: 0.02,
+        );
+      } else if (attempts++ < 6) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => tryJump());
+      }
     }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) => tryJump());
   }
 
   Future<void> _platform(String method, [Map<String, dynamic>? args]) async {
@@ -2511,7 +3434,7 @@ class _ArticlePageState extends State<ArticlePage> {
     if (a == null || _savingPdf) return;
     setState(() => _savingPdf = true);
     final sections = <Map<String, dynamic>>[];
-    final imageWidth = widget.pdfQuality == 'high' ? 1600 : 800;
+    final imageWidth = widget.settings.pdfQuality == 'high' ? 1600 : 800;
     String sized(String url) => url.replaceFirstMapped(
       RegExp(r'/(\d+)px-'),
       (m) => '/${imageWidth}px-',
@@ -2541,12 +3464,13 @@ class _ArticlePageState extends State<ArticlePage> {
         'sourceUrl': a.url,
         'imageUrl': a.thumbnail == null ? '' : sized(a.thumbnail!),
         'imageWidth': imageWidth,
+        'fileName': pdfFileName(a.title, widget.settings.pdfNaming),
+        'downloadDirUri': widget.settings.downloadDirUri,
         'sections': sections,
       });
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('PDF saved to Downloads/Wickora: $name')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('PDF saved: $name')));
       }
     } catch (_) {
       if (mounted) {
@@ -2559,6 +3483,244 @@ class _ArticlePageState extends State<ArticlePage> {
     }
   }
 
+  void _toast(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+    );
+  }
+
+  void _toggleSave(Article a) {
+    final nowSaved = widget.onToggleSaved(a);
+    setState(() {});
+    _toast(nowSaved ? 'Article added to Saved' : 'Article removed from Saved');
+  }
+
+  Future<void> _showFolderPicker(Article a) async {
+    final pal = widget.pal;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Container(
+        decoration: BoxDecoration(
+          color: pal.bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          MediaQuery.of(sheetContext).padding.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Add to folder',
+              style: TextStyle(
+                fontFamily: _serif,
+                fontSize: 28,
+                fontWeight: FontWeight.w700,
+                color: pal.ink,
+              ),
+            ),
+            const SizedBox(height: 16),
+            if (widget.folders.isEmpty)
+              Text(
+                'No folders yet. Create one below.',
+                style: TextStyle(color: pal.muted, height: 1.45),
+              ),
+            for (final f in widget.folders)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(Icons.folder_outlined, color: pal.ink),
+                title: Text(f.name, style: TextStyle(color: pal.ink)),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  widget.onAddToFolder(a, f.id);
+                  setState(() {});
+                  _toast('Article added to ${f.name}');
+                },
+              ),
+            const SizedBox(height: 12),
+            _wordButton(pal, 'New folder', () async {
+              Navigator.of(sheetContext).pop();
+              final controller = TextEditingController();
+              final name = await showDialog<String>(
+                context: context,
+                builder: (dialogContext) => AlertDialog(
+                  backgroundColor: pal.bg,
+                  title: Text(
+                    'New folder',
+                    style: TextStyle(
+                      color: pal.ink,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  content: TextField(
+                    controller: controller,
+                    autofocus: true,
+                    style: TextStyle(color: pal.ink),
+                    decoration: InputDecoration(
+                      hintText: 'Folder name',
+                      hintStyle: TextStyle(color: pal.muted),
+                    ),
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: Text('Cancel', style: TextStyle(color: pal.muted)),
+                    ),
+                    TextButton(
+                      onPressed: () =>
+                          Navigator.of(dialogContext)
+                              .pop(controller.text.trim()),
+                      child: Text(
+                        'Save folder',
+                        style: TextStyle(
+                          color: pal.ink,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+              if (name != null && name.isNotEmpty && mounted) {
+                final id = widget.onCreateFolder(name);
+                widget.onAddToFolder(a, id);
+                setState(() {});
+                _toast('Article added to $name');
+              }
+            }, filled: false),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showOptions(Article a) {
+    final pal = widget.pal;
+    final saved = widget.isSaved(a);
+    Widget option(String label, VoidCallback action) => ListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(
+        label,
+        style: TextStyle(
+          fontSize: 17,
+          fontWeight: FontWeight.w600,
+          color: pal.ink,
+        ),
+      ),
+      onTap: () {
+        Navigator.of(context).pop();
+        action();
+      },
+    );
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => Container(
+        decoration: BoxDecoration(
+          color: pal.bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          24,
+          24,
+          MediaQuery.of(sheetContext).padding.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Article options',
+              style: TextStyle(
+                fontFamily: _serif,
+                fontSize: 28,
+                fontWeight: FontWeight.w700,
+                color: pal.ink,
+              ),
+            ),
+            const SizedBox(height: 10),
+            option(
+              _savingPdf ? 'Preparing PDF…' : 'Download PDF',
+              _downloadPdf,
+            ),
+            option(
+              saved ? 'Remove from Saved' : 'Save article',
+              () => _toggleSave(a),
+            ),
+            option('Add to folder', () => _showFolderPicker(a)),
+            option(
+              'Share',
+              () => _platform('shareText', {'text': '${a.title} — ${a.url}'}),
+            ),
+            option(
+              'Open in Wikipedia',
+              () => _platform('openUrl', {'url': a.url}),
+            ),
+            option(
+              'Edit on Wikipedia',
+              () => _platform('openUrl', {
+                'url':
+                    'https://${a.lang}.wikipedia.org/w/index.php?title=${Uri.encodeComponent(a.title.replaceAll(' ', '_'))}&action=edit',
+              }),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Appearance',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.2,
+                color: pal.muted,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 10,
+              children: [
+                for (final (value, label) in const [
+                  ('light', 'Light'),
+                  ('sepia', 'Sepia'),
+                  ('dark', 'Dark'),
+                ])
+                  _wordButton(pal, label, () {
+                    Navigator.of(sheetContext).pop();
+                    widget.onSettings((st) => st.theme = value);
+                  }, filled: widget.settings.theme == value),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showFind() {
+    final pal = widget.pal;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => _FindSheet(
+        pal: pal,
+        sections: _sections,
+        onJump: (section) {
+          Navigator.of(sheetContext).pop();
+          _jumpTo(section);
+        },
+      ),
+    );
+  }
+
   void _showContents() {
     showModalBottomSheet<void>(
       context: context,
@@ -2569,9 +3731,9 @@ class _ArticlePageState extends State<ArticlePage> {
         article: _article!,
         sections: _sections,
         current: _current,
-        onJump: (t) {
+        onJump: (section) {
           Navigator.of(context).pop();
-          Future.delayed(const Duration(milliseconds: 120), () => _jumpTo(t));
+          _jumpTo(section);
         },
       ),
     );
@@ -2677,223 +3839,269 @@ class _ArticlePageState extends State<ArticlePage> {
       backgroundColor: pal.bg,
       body: Stack(
         children: [
-          CustomScrollView(
-            controller: _scroll,
-            slivers: [
-              SliverToBoxAdapter(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Lead image full-bleed to the top, fading into the page.
-                    if (a.thumbnail != null)
-                      SizedBox(
-                        height: heroHeight,
-                        width: double.infinity,
-                        child: Stack(
-                          fit: StackFit.expand,
+          SelectionArea(
+            onSelectionChanged: (content) =>
+                _selectedText = content?.plainText ?? '',
+            contextMenuBuilder: (menuContext, state) {
+              return AdaptiveTextSelectionToolbar.buttonItems(
+                anchors: state.contextMenuAnchors,
+                buttonItems: [
+                  ContextMenuButtonItem(
+                    label: 'Copy',
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(text: _selectedText),
+                      );
+                      state.hideToolbar();
+                      _toast('Copied');
+                    },
+                  ),
+                  ContextMenuButtonItem(
+                    label: 'Copy with source',
+                    onPressed: () async {
+                      await Clipboard.setData(
+                        ClipboardData(
+                          text:
+                              '$_selectedText\n\n— ${a.title}, Wikipedia\n'
+                              '${a.url}\nAvailable under CC BY-SA.',
+                        ),
+                      );
+                      state.hideToolbar();
+                      _toast('Copied with source');
+                    },
+                  ),
+                  ContextMenuButtonItem(
+                    label: 'Select all',
+                    onPressed: () => state.selectAll(),
+                  ),
+                ],
+              );
+            },
+            child: CustomScrollView(
+              controller: _scroll,
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Lead image full-bleed to the top, fading into the page.
+                      if (widget.settings.showImages && a.thumbnail != null)
+                        SizedBox(
+                          height: heroHeight,
+                          width: double.infinity,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.network(
+                                a.thumbnail!,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, __, ___) =>
+                                    Container(color: pal.greyPill),
+                              ),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.black.withValues(alpha: 0.35),
+                                      Colors.transparent,
+                                      pal.bg,
+                                    ],
+                                    stops: const [0, 0.45, 1],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          height: MediaQuery.of(context).padding.top + 84,
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Image.network(
-                              a.thumbnail!,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) =>
-                                  Container(color: pal.greyPill),
-                            ),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.black.withValues(alpha: 0.35),
-                                    Colors.transparent,
-                                    pal.bg,
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    a.title,
+                                    style: TextStyle(
+                                      fontFamily: _serif,
+                                      fontFamilyFallback: _serifFallback,
+                                      fontSize: 44,
+                                      height: 1.08,
+                                      fontWeight: FontWeight.w700,
+                                      color: pal.ink,
+                                    ),
+                                  ),
+                                  if (a.description.isNotEmpty) ...[
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      a.description,
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        color: pal.muted,
+                                      ),
+                                    ),
                                   ],
-                                  stops: const [0, 0.45, 1],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            // Edit gets its own place beside the title.
+                            Tooltip(
+                              message: 'Edit on Wikipedia',
+                              child: Material(
+                                color: pal.greyPill,
+                                shape: const CircleBorder(),
+                                child: InkWell(
+                                  customBorder: const CircleBorder(),
+                                  onTap: () => _platform('openUrl', {
+                                    'url':
+                                        'https://${a.lang}.wikipedia.org/w/index.php?title=${Uri.encodeComponent(a.title.replaceAll(' ', '_'))}&action=edit',
+                                  }),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(14),
+                                    child: Icon(
+                                      Icons.edit_outlined,
+                                      size: 20,
+                                      color: pal.ink,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ],
                         ),
-                      )
-                    else
-                      SizedBox(height: MediaQuery.of(context).padding.top + 84),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  a.title,
-                                  style: TextStyle(
-                                    fontFamily: _serif,
-                                    fontFamilyFallback: _serifFallback,
-                                    fontSize: 44,
-                                    height: 1.08,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.ink,
-                                  ),
-                                ),
-                                if (a.description.isNotEmpty) ...[
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    a.description,
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      color: pal.muted,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          // Edit gets its own place beside the title.
-                          Tooltip(
-                            message: 'Edit on Wikipedia',
-                            child: Material(
-                              color: pal.greyPill,
-                              shape: const CircleBorder(),
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: () => _platform('openUrl', {
-                                  'url':
-                                      'https://${a.lang}.wikipedia.org/w/index.php?title=${Uri.encodeComponent(a.title.replaceAll(' ', '_'))}&action=edit',
-                                }),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(14),
-                                  child: Icon(
-                                    Icons.edit_outlined,
-                                    size: 20,
-                                    color: pal.ink,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Material(
-                      color: pal.ink,
-                      borderRadius: BorderRadius.circular(999),
-                      child: InkWell(
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Material(
+                        color: pal.ink,
                         borderRadius: BorderRadius.circular(999),
-                        onTap: _savingPdf ? null : _downloadPdf,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 18,
-                            vertical: 11,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.download_outlined,
-                                size: 18,
-                                color: pal.bg,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                _savingPdf ? 'Preparing PDF…' : 'Download PDF',
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: _savingPdf ? null : _downloadPdf,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 18,
+                              vertical: 11,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.download_outlined,
+                                  size: 18,
                                   color: pal.bg,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 8),
+                                Text(
+                                  _savingPdf
+                                      ? 'Preparing PDF…'
+                                      : 'Download PDF',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                    color: pal.bg,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(24, 20, 24, 130),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    for (final s in _sections) ...[
-                      if (s.level > 1)
-                        Padding(
-                          key: _keys[s.title],
-                          padding: const EdgeInsets.only(top: 30, bottom: 12),
-                          child: Text(
-                            s.title,
-                            style: TextStyle(
-                              fontFamily: _serif,
-                              fontFamilyFallback: _serifFallback,
-                              fontSize: 29,
-                              fontWeight: FontWeight.w700,
-                              color: pal.ink,
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 130),
+                  sliver: SliverList(
+                    delegate: SliverChildListDelegate([
+                      for (final s in _sections) ...[
+                        if (s.level > 1)
+                          Padding(
+                            key: _keys[s],
+                            padding: const EdgeInsets.only(top: 30, bottom: 12),
+                            child: Text(
+                              s.title,
+                              style: TextStyle(
+                                fontFamily: _serif,
+                                fontFamilyFallback: _serifFallback,
+                                fontSize: 29,
+                                fontWeight: FontWeight.w700,
+                                color: pal.ink,
+                              ),
                             ),
-                          ),
-                        )
-                      else
-                        SizedBox(key: _keys[s.title], height: 0),
-                      for (final para in s.paragraphs)
-                        _Paragraph(
-                          pal: pal,
-                          text: para,
-                          links: a.links,
-                          textScale: widget.textScale,
-                          boldLead: s.level == 1 && para == s.paragraphs.first,
-                          leadWord: a.title,
-                          onLink: (t) => widget.onOpen(t, lang: a.lang),
-                        ),
-                      for (final image in s.images)
-                        _SectionImage(pal: pal, image: image),
-                      for (final c in s.children) ...[
-                        Padding(
-                          key: _keys[c.title],
-                          padding: const EdgeInsets.only(top: 24, bottom: 10),
-                          child: Text(
-                            c.title,
-                            style: TextStyle(
-                              fontFamily: _serif,
-                              fontFamilyFallback: _serifFallback,
-                              fontSize: 23,
-                              fontWeight: FontWeight.w700,
-                              color: pal.ink,
-                            ),
-                          ),
-                        ),
-                        for (final para in c.paragraphs)
+                          )
+                        else
+                          SizedBox(key: _keys[s], height: 0),
+                        for (final para in s.paragraphs)
                           _Paragraph(
                             pal: pal,
                             text: para,
                             links: a.links,
-                            textScale: widget.textScale,
+                            settings: widget.settings,
+                            boldLead:
+                                s.level == 1 && para == s.paragraphs.first,
+                            leadWord: a.title,
                             onLink: (t) => widget.onOpen(t, lang: a.lang),
                           ),
-                        for (final image in c.images)
-                          _SectionImage(pal: pal, image: image),
+                        if (widget.settings.showImages)
+                          for (final image in s.images)
+                            _SectionImage(pal: pal, image: image),
+                        for (final c in s.children) ...[
+                          Padding(
+                            key: _keys[c],
+                            padding: const EdgeInsets.only(top: 24, bottom: 10),
+                            child: Text(
+                              c.title,
+                              style: TextStyle(
+                                fontFamily: _serif,
+                                fontFamilyFallback: _serifFallback,
+                                fontSize: 23,
+                                fontWeight: FontWeight.w700,
+                                color: pal.ink,
+                              ),
+                            ),
+                          ),
+                          for (final para in c.paragraphs)
+                            _Paragraph(
+                              pal: pal,
+                              text: para,
+                              links: a.links,
+                              settings: widget.settings,
+                              onLink: (t) => widget.onOpen(t, lang: a.lang),
+                            ),
+                          if (widget.settings.showImages)
+                            for (final image in c.images)
+                              _SectionImage(pal: pal, image: image),
+                        ],
                       ],
-                    ],
-                    const SizedBox(height: 36),
-                    Divider(color: pal.faint),
-                    const SizedBox(height: 14),
-                    Text(
-                      'From Wikipedia, available under CC BY-SA. '
-                      'Wickora is an independent reader.',
-                      style: TextStyle(fontSize: 13, color: pal.muted),
-                    ),
-                  ]),
+                      const SizedBox(height: 36),
+                      Divider(color: pal.faint),
+                      const SizedBox(height: 14),
+                      Text(
+                        'From Wikipedia, available under CC BY-SA. '
+                        'Wickora is an independent reader.',
+                        style: TextStyle(fontSize: 13, color: pal.muted),
+                      ),
+                    ]),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
           // Floating controls over the hero.
           Positioned(
@@ -2928,24 +4136,76 @@ class _ArticlePageState extends State<ArticlePage> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _floatIcon(Icons.search, 'Find in article', _showFind),
                   _floatIcon(
-                    Icons.search,
-                    'Search articles',
-                    () => Navigator.of(context).pop(),
+                    Icons.create_new_folder_outlined,
+                    'Add to folder',
+                    () => _showFolderPicker(a),
                   ),
-                  _floatIcon(
-                    Icons.layers_outlined,
-                    'Saved articles',
-                    () => Navigator.of(context).pop(),
-                  ),
-                  _floatIcon(Icons.account_circle_outlined, 'Settings', () {
-                    widget.onAppearance();
-                    Navigator.of(context).pop();
-                  }),
                 ],
               ),
             ),
           ),
+          if (_showTextCapsule)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.of(context).padding.bottom + 86,
+              child: Material(
+                color: pal.bg,
+                elevation: 6,
+                borderRadius: BorderRadius.circular(28),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 18,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      _wordButton(pal, 'Smaller', () {
+                        widget.onSettings(
+                          (st) => st.textScale = (st.textScale - 0.05).clamp(
+                            0.85,
+                            1.35,
+                          ),
+                        );
+                        setState(() {});
+                      }, filled: false),
+                      Expanded(
+                        child: Slider(
+                          value: widget.settings.textScale,
+                          min: 0.85,
+                          max: 1.35,
+                          divisions: 10,
+                          activeColor: pal.ink,
+                          onChanged: (v) {
+                            widget.onSettings((st) => st.textScale = v);
+                            setState(() {});
+                          },
+                        ),
+                      ),
+                      Text(
+                        '${(widget.settings.textScale * 100).round()}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: pal.ink,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      _wordButton(pal, 'Larger', () {
+                        widget.onSettings(
+                          (st) => st.textScale = (st.textScale + 0.05).clamp(
+                            0.85,
+                            1.35,
+                          ),
+                        );
+                        setState(() {});
+                      }, filled: false),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           // Bottom bar: Contents is the main labelled action.
           Positioned(
             left: 16,
@@ -2997,20 +4257,16 @@ class _ArticlePageState extends State<ArticlePage> {
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
                         _barIcon(Icons.translate, 'Language', pal, () {
-                          widget.onLanguage();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Language switched for new articles.',
-                              ),
-                            ),
+                          _toast(
+                            'Reading in ${languageName(widget.settings.lang)}. '
+                            'Change language in Settings.',
                           );
                         }),
                         _barIcon(
                           saved ? Icons.bookmark : Icons.bookmark_border,
                           saved ? 'Saved' : 'Save',
                           pal,
-                          () => setState(() => widget.onToggleSaved(a)),
+                          () => _toggleSave(a),
                         ),
                         _barIcon(
                           Icons.share_outlined,
@@ -3020,15 +4276,19 @@ class _ArticlePageState extends State<ArticlePage> {
                             'text': '${a.title} — ${a.url}',
                           }),
                         ),
-                        _barIcon(Icons.text_fields, 'Text size', pal, () {
-                          widget.onAppearance();
-                          Navigator.of(context).pop();
-                        }),
+                        _barIcon(
+                          Icons.text_fields,
+                          'Text size',
+                          pal,
+                          () => setState(
+                            () => _showTextCapsule = !_showTextCapsule,
+                          ),
+                        ),
                         _barIcon(
                           Icons.more_horiz,
-                          'Open in Wikipedia',
+                          'Article options',
                           pal,
-                          () => _platform('openUrl', {'url': a.url}),
+                          () => _showOptions(a),
                         ),
                       ],
                     ),
@@ -3148,7 +4408,7 @@ class _Paragraph extends StatelessWidget {
     required this.pal,
     required this.text,
     required this.links,
-    required this.textScale,
+    required this.settings,
     required this.onLink,
     this.boldLead = false,
     this.leadWord,
@@ -3156,7 +4416,7 @@ class _Paragraph extends StatelessWidget {
   final Palette pal;
   final String text;
   final List<String> links;
-  final double textScale;
+  final ReaderSettings settings;
   final ValueChanged<String> onLink;
   final bool boldLead;
   final String? leadWord;
@@ -3164,10 +4424,11 @@ class _Paragraph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final base = TextStyle(
-      fontSize: 18.5 * textScale,
-      height: 1.52,
+      fontFamily: settings.bodySerif ? _serif : null,
+      fontSize: 18.5 * settings.textScale,
+      height: settings.lineHeight,
       color: pal.ink,
-      fontFamilyFallback: _sansFallback,
+      fontFamilyFallback: settings.bodySerif ? _serifFallback : _sansFallback,
     );
     // Longest link titles first so multi-word links win.
     final sorted = [...links]..sort((a, b) => b.length.compareTo(a.length));
@@ -3211,7 +4472,9 @@ class _Paragraph extends StatelessWidget {
         TextSpan(
           text: shown,
           style: base.copyWith(
-            decoration: TextDecoration.underline,
+            decoration: settings.linkUnderline
+                ? TextDecoration.underline
+                : TextDecoration.none,
             decorationColor: pal.muted,
             decorationThickness: 1.1,
           ),
@@ -3226,7 +4489,10 @@ class _Paragraph extends StatelessWidget {
       child: ConstrainedBox(
         // ~40 characters per line on a phone.
         constraints: const BoxConstraints(maxWidth: 400),
-        child: RichText(text: TextSpan(children: spans)),
+        child: RichText(
+          textAlign: settings.justify ? TextAlign.justify : TextAlign.left,
+          text: TextSpan(children: spans),
+        ),
       ),
     );
   }
@@ -3255,7 +4521,7 @@ class _ContentsSheet extends StatefulWidget {
   final Article article;
   final List<Section> sections;
   final String current;
-  final ValueChanged<String> onJump;
+  final ValueChanged<Section> onJump;
   @override
   State<_ContentsSheet> createState() => _ContentsSheetState();
 }
@@ -3336,7 +4602,7 @@ class _ContentsSheetState extends State<_ContentsSheet> {
                       Padding(
                         padding: const EdgeInsets.only(left: 92),
                         child: InkWell(
-                          onTap: () => widget.onJump(c.title),
+                          onTap: () => widget.onJump(c),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(vertical: 11),
                             child: Text(
@@ -3415,7 +4681,7 @@ class _ContentsSheetState extends State<_ContentsSheet> {
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(18),
-        onTap: () => widget.onJump(s.title),
+        onTap: () => widget.onJump(s),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
           child: Row(
@@ -3494,6 +4760,149 @@ class _ContentsSheetState extends State<_ContentsSheet> {
           fontWeight: FontWeight.w700,
           color: widget.pal.ink,
         ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------- find
+
+class _FindSheet extends StatefulWidget {
+  const _FindSheet({
+    required this.pal,
+    required this.sections,
+    required this.onJump,
+  });
+  final Palette pal;
+  final List<Section> sections;
+  final ValueChanged<Section> onJump;
+  @override
+  State<_FindSheet> createState() => _FindSheetState();
+}
+
+class _FindSheetState extends State<_FindSheet> {
+  String _query = '';
+
+  List<(Section, String)> get _results {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final out = <(Section, String)>[];
+    void scan(Section s) {
+      if (s.title.toLowerCase().contains(q)) out.add((s, s.title));
+      for (final para in s.paragraphs) {
+        final at = para.toLowerCase().indexOf(q);
+        if (at >= 0) {
+          final start = (at - 40).clamp(0, para.length);
+          final end = (at + q.length + 60).clamp(0, para.length);
+          out.add((s, '…${para.substring(start, end)}…'));
+        }
+      }
+      for (final c in s.children) {
+        scan(c);
+      }
+    }
+
+    for (final s in widget.sections) {
+      scan(s);
+    }
+    return out.take(40).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = widget.pal;
+    final results = _results;
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.8,
+      decoration: BoxDecoration(
+        color: pal.bg,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 24, 24, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Find in article',
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontSize: 30,
+                    fontWeight: FontWeight.w700,
+                    color: pal.ink,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  height: 54,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  decoration: BoxDecoration(
+                    color: pal.greyPill,
+                    borderRadius: BorderRadius.circular(27),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search, size: 20, color: pal.muted),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextField(
+                          autofocus: true,
+                          onChanged: (v) => setState(() => _query = v),
+                          style: TextStyle(fontSize: 16, color: pal.ink),
+                          decoration: InputDecoration(
+                            border: InputBorder.none,
+                            hintText: 'Search this article',
+                            hintStyle: TextStyle(color: pal.muted),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(24, 6, 24, 24),
+              children: [
+                if (_query.trim().isNotEmpty && results.isEmpty)
+                  Text(
+                    'No matches in this article.',
+                    style: TextStyle(color: pal.muted),
+                  ),
+                for (final (section, snippet) in results)
+                  InkWell(
+                    onTap: () => widget.onJump(section),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            section.title,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w700,
+                              color: pal.ink,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            snippet,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(height: 1.4, color: pal.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

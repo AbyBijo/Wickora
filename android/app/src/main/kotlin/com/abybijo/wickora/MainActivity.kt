@@ -1,13 +1,12 @@
 package com.abybijo.wickora
 
 import android.Manifest
-import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
+import android.app.Activity
+import android.provider.DocumentsContract
 import android.provider.Settings
 import java.io.File
 import io.flutter.embedding.android.FlutterActivity
@@ -17,6 +16,7 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
 
     private var pendingPermissionResult: MethodChannel.Result? = null
+    private var pendingFolderResult: MethodChannel.Result? = null
 
     private fun storageStatus(): String = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "not_needed"
@@ -36,6 +36,36 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(if (granted) "granted" else "denied")
             pendingPermissionResult = null
+        }
+    }
+
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == FOLDER_REQUEST) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                pendingFolderResult?.success(null)
+            } else {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                    )
+                } catch (_: Exception) {
+                }
+                val docId = DocumentsContract.getTreeDocumentId(uri)
+                val name = docId.substringAfterLast(':').substringAfterLast('/')
+                    .ifBlank { "Chosen folder" }
+                pendingFolderResult?.success(
+                    mapOf("uri" to uri.toString(), "name" to name),
+                )
+            }
+            pendingFolderResult = null
         }
     }
 
@@ -92,6 +122,9 @@ class MainActivity : FlutterActivity() {
                         val imageUrl = call.argument<String>("imageUrl").orEmpty()
                         val imageWidth =
                             call.argument<Number>("imageWidth")?.toInt() ?: 800
+                        val fileName = call.argument<String>("fileName").orEmpty()
+                        val downloadDirUri =
+                            call.argument<String>("downloadDirUri").orEmpty()
                         @Suppress("UNCHECKED_CAST")
                         val sections =
                             call.argument<List<Map<String, Any?>>>("sections")
@@ -101,6 +134,7 @@ class MainActivity : FlutterActivity() {
                                 val name = PdfExporter.export(
                                     this, title, description, sourceUrl,
                                     imageUrl, sections, imageWidth,
+                                    fileName, downloadDirUri,
                                 )
                                 runOnUiThread { result.success(name) }
                             } catch (e: Exception) {
@@ -147,61 +181,28 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    "testDownloadFolder" -> {
-                        Thread {
-                            try {
-                                val name = writeDownloadTestFile()
-                                runOnUiThread { result.success(name) }
-                            } catch (e: Exception) {
-                                runOnUiThread {
-                                    result.error("TEST_FAILED", e.message, null)
-                                }
-                            }
-                        }.start()
+                    // Settings > Downloads: choose a folder via SAF.
+                    "pickDownloadDirectory" -> {
+                        pendingFolderResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                            addFlags(
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+                            )
+                        }
+                        startActivityForResult(intent, FOLDER_REQUEST)
                     }
+
 
                     else -> result.notImplemented()
                 }
             }
     }
 
-    /** Writes a small proof file into Downloads/Wickora. */
-    private fun writeDownloadTestFile(): String {
-        val name = "wickora-download-test.txt"
-        val text = "Wickora can write to Downloads/Wickora.\n"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    Environment.DIRECTORY_DOWNLOADS + "/Wickora",
-                )
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val resolver = contentResolver
-            val uri = resolver.insert(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                values,
-            ) ?: throw IllegalStateException("Could not create test file")
-            resolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-                ?: throw IllegalStateException("Could not write test file")
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        } else {
-            val dir = File(
-                getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
-                "Wickora",
-            )
-            dir.mkdirs()
-            File(dir, name).writeText(text)
-        }
-        return name
-    }
-
     companion object {
         private const val CHANNEL = "wickora/platform"
         private const val STORAGE_REQUEST = 4101
+        private const val FOLDER_REQUEST = 4102
     }
 }

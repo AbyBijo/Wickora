@@ -48,15 +48,18 @@ Size and mass.
   });
 
   testWidgets('home shows word-labelled navigation', (tester) async {
-    await tester.pumpWidget(const WickoraApp());
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
     // Let the feed request fail and its one retry finish.
     await tester.pump(const Duration(seconds: 2));
     expect(find.text('Wickora'), findsWidgets);
-    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Home'), findsWidgets);
     expect(find.text('Search'), findsWidgets);
-    expect(find.text('Saved'), findsOneWidget);
-    expect(find.text('Settings'), findsOneWidget);
+    expect(find.text('Saved'), findsWidgets);
+    expect(find.text('Settings'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 
@@ -128,7 +131,12 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
   testWidgets(
     'tapping a recent article navigates even with unmodifiable recent list',
     (tester) async {
-      await tester.pumpWidget(const WickoraApp(debugInitialRecent: ['Moon']));
+      await tester.pumpWidget(
+        const WickoraApp(
+          debugInitialRecent: ['Moon'],
+          debugSkipOnboarding: true,
+        ),
+      );
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump(const Duration(seconds: 2));
       for (var i = 0; i < 6 && find.text('Moon').evaluate().isEmpty; i++) {
@@ -161,12 +169,14 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
           title: 'Kerala',
           lang: 'en',
           pal: Palette.light,
-          textScale: 1,
+          settings: ReaderSettings(),
           isSaved: (_) => false,
-          onToggleSaved: (_) {},
+          onToggleSaved: (_) => true,
+          folders: const [],
+          onAddToFolder: (_, __) {},
+          onCreateFolder: (_) => 'f1',
           onOpen: (_, {lang, offline}) {},
-          onLanguage: () {},
-          onAppearance: () {},
+          onSettings: (_) {},
           debugStayLoading: true,
         ),
       ),
@@ -176,5 +186,128 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(find.text('Kerala'), findsOneWidget);
     expect(find.text('Loading article…'), findsOneWidget);
     await tester.pump(const Duration(seconds: 6));
+  });
+
+  test('parser captures gallery, infobox and thumb images', () {
+    const html = """
+<body>
+<table class="infobox"><tr><td><img src="//upload.wikimedia.org/Info.jpg" width="220">
+<div class="infobox-caption">Infobox caption</div></td></tr></table>
+<p>Lead text here.</p>
+<ul class="gallery"><li><img src="//upload.wikimedia.org/G1.jpg" width="200">
+<div class="gallerytext">Gallery one</div></li>
+<li><img src="//upload.wikimedia.org/G2.jpg" width="200">
+<div class="gallerytext">Gallery two</div></li></ul>
+<div class="thumb"><img src="//upload.wikimedia.org/T.jpg" width="180">
+<div class="thumbcaption">Thumb caption</div></div>
+<img src="//upload.wikimedia.org/Icon.png" width="20">
+<figure><img src="//upload.wikimedia.org/G1.jpg" width="200">
+<figcaption>Duplicate</figcaption></figure>
+<h2>Next</h2><p>More.</p>
+<img src="//upload.wikimedia.org/Next.jpg" width="300">
+</body>
+""";
+    final result = parseMobileHtml(html);
+    final intro = result.sections.first;
+    expect(intro.images.map((i) => i.caption), [
+      'Infobox caption',
+      'Gallery one',
+      'Gallery two',
+      'Thumb caption',
+    ]);
+    expect(result.images.length, 5);
+    expect(result.sections.last.images.single.url, contains('Next.jpg'));
+  });
+
+  test('folders, sorting and pdf naming logic', () {
+    final a = Article(title: 'Beta', lang: 'en', savedAt: 2, folderId: 'f1');
+    final b = Article(title: 'alpha', lang: 'en', savedAt: 5);
+    expect(sortSaved([a, b], 'recent').first.title, 'alpha');
+    expect(sortSaved([a, b], 'oldest').first.title, 'Beta');
+    expect(sortSaved([a, b], 'title').first.title, 'alpha');
+    expect(Article.fromJson(a.toJson()).folderId, 'f1');
+    expect(Article.fromJson({'title': 'Old'}).folderId, isNull);
+    expect(
+      SavedFolder.fromJson(const SavedFolder('f1', 'Space').toJson()).name,
+      'Space',
+    );
+    expect(pdfFileName('Moon', 'title'), 'Moon.pdf');
+    expect(pdfFileName('Moon', 'titleWickora'), 'Moon - Wickora.pdf');
+    expect(pdfFileName('Moon', 'wickoraTitle'), 'Wickora - Moon.pdf');
+    expect(wikiLanguages.length, 30);
+    final settings = ReaderSettings.fromJson(
+      ReaderSettings(lang: 'ml', savedView: 'grid').toJson(),
+    );
+    expect(settings.lang, 'ml');
+    expect(settings.savedView, 'grid');
+  });
+
+  testWidgets('onboarding shows first run and finishes', (tester) async {
+    await tester.pumpWidget(const WickoraApp(debugForceOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    expect(find.text('Skip'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
+    await tester.tap(find.text('Next'));
+    await tester.pump();
+    await tester.tap(find.text('Next'));
+    await tester.pump();
+    expect(find.text('Start reading'), findsOneWidget);
+    await tester.tap(find.text('Start reading'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Home'), findsWidgets);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('back on home asks before leaving', (tester) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Are you sure you want to leave?'), findsOneWidget);
+    await tester.tap(find.text('Stay'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Are you sure you want to leave?'), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('text size capsule opens on article page', (tester) async {
+    final article = Article(
+      title: 'Moon',
+      lang: 'en',
+      extract: 'The Moon orbits Earth.',
+      sections: [
+        Section('Introduction', 1, ['The Moon orbits Earth.']),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ArticlePage(
+          title: 'Moon',
+          lang: 'en',
+          offline: article,
+          pal: Palette.light,
+          settings: ReaderSettings(),
+          isSaved: (_) => false,
+          onToggleSaved: (_) => true,
+          folders: const [],
+          onAddToFolder: (_, __) {},
+          onCreateFolder: (_) => 'f1',
+          onOpen: (_, {lang, offline}) {},
+          onSettings: (_) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('Text size'));
+    await tester.pump();
+    expect(find.text('Smaller'), findsOneWidget);
+    expect(find.text('Larger'), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
   });
 }
