@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -239,6 +240,14 @@ const wikiLanguages = <(String, String, String)>[
   ('th', 'Thai', 'ไทย'),
   ('sv', 'Swedish', 'Svenska'),
 ];
+
+/// Whether image preloading is allowed on [network]
+/// ('wifi' | 'mobile' | 'other' | 'none') for [setting].
+bool preloadAllowed(String setting, String network) => switch (setting) {
+  'any' => network != 'none',
+  'mobile' => network == 'mobile' || network == 'wifi',
+  _ => network == 'wifi',
+};
 
 String languageName(String code) {
   for (final l in wikiLanguages) {
@@ -622,6 +631,17 @@ const browseCategories = <(String, String)>[
 /// Version history shown in About > Changelog, newest first.
 const changelogEntries = <(String, String, String, String)>[
   (
+    '1.6.11',
+    'Sandpaper',
+    '1 Jan 2027',
+    'Refinement only: real developer brand icons with email, '
+        'animated home layout arrows, collapsed language lists, '
+        'an Experimental disclaimer, aligned article controls, '
+        'and articles that show text first while images follow '
+        'in the background. Image preloading follows your '
+        'network choice in Reading settings.',
+  ),
+  (
     '1.6.10',
     'Kerosene',
     '1 Jan 2027',
@@ -868,6 +888,7 @@ class ReaderSettings extends ChangeNotifier {
     this.autoNightStart = 19,
     this.autoSepiaEvening = false,
     this.imageQuality = 'standard',
+    this.preloadImages = 'wifi',
     this.dailyNotif = false,
     this.dailyNotifHour = 8,
     this.dailyNotifMinute = 0,
@@ -915,6 +936,7 @@ class ReaderSettings extends ChangeNotifier {
   int autoNightStart;
   bool autoSepiaEvening;
   String imageQuality;
+  String preloadImages; // mobile | wifi | any
   bool dailyNotif;
   int dailyNotifHour;
   int dailyNotifMinute;
@@ -984,6 +1006,7 @@ class ReaderSettings extends ChangeNotifier {
     'autoNightStart': autoNightStart,
     'autoSepiaEvening': autoSepiaEvening,
     'imageQuality': imageQuality,
+    'preloadImages': preloadImages,
     'dailyNotif': dailyNotif,
     'dailyNotifHour': dailyNotifHour,
     'dailyNotifMinute': dailyNotifMinute,
@@ -1033,6 +1056,7 @@ class ReaderSettings extends ChangeNotifier {
     autoNightStart: (j['autoNightStart'] as num?)?.toInt() ?? 19,
     autoSepiaEvening: (j['autoSepiaEvening'] as bool?) ?? false,
     imageQuality: (j['imageQuality'] as String?) ?? 'standard',
+    preloadImages: (j['preloadImages'] as String?) ?? 'wifi',
     dailyNotif: (j['dailyNotif'] as bool?) ?? false,
     dailyNotifHour: (j['dailyNotifHour'] as num?)?.toInt() ?? 8,
     dailyNotifMinute: (j['dailyNotifMinute'] as num?)?.toInt() ?? 0,
@@ -1104,7 +1128,7 @@ class Store {
 /// Central Wikipedia API configuration: hosts, headers, timeouts.
 class WikiApiConfig {
   static const userAgent =
-      'Wickora/1.6.10 (Android; contact: abybijo1978@gmail.com)';
+      'Wickora/1.6.11 (Android; contact: abybijo1978@gmail.com)';
   static const connectTimeout = Duration(seconds: 12);
   static const requestTimeout = Duration(seconds: 15);
   static const responseTimeout = Duration(seconds: 25);
@@ -1293,33 +1317,35 @@ class WikiApi {
     void Function(Article summary)? onSummary,
   }) async {
     final path = _titlePath(title);
-    // Summary first so the article page shows title, description and
-    // hero immediately; body follows from mobile-html.
-    Map<String, dynamic>? summary;
-    try {
-      summary = await _getJson(
-        _rest(lang, 'page/summary/$path'),
-      ) as Map<String, dynamic>;
-      final titles = summary['titles'] as Map<String, dynamic>?;
-      onSummary?.call(
-        Article(
-          title:
-              (titles?['normalized'] as String?) ??
-              (summary['title'] as String?) ??
-              title,
-          lang: lang,
-          description: (summary['description'] as String?) ?? '',
-          extract: (summary['extract'] as String?) ?? '',
-          thumbnail: _widenThumb(
-            (summary['thumbnail'] as Map?)?['source'] as String?,
-            1024,
+    // Text first: summary and body fetch start together, never
+    // one waiting on the other. Summary paints title/description
+    // as soon as it lands; body text follows; images load after.
+    final summaryFuture = () async {
+      try {
+        final summary = await _getJson(
+          _rest(lang, 'page/summary/$path'),
+        ) as Map<String, dynamic>;
+        final titles = summary['titles'] as Map<String, dynamic>?;
+        onSummary?.call(
+          Article(
+            title:
+                (titles?['normalized'] as String?) ??
+                (summary['title'] as String?) ??
+                title,
+            lang: lang,
+            description: (summary['description'] as String?) ?? '',
+            extract: (summary['extract'] as String?) ?? '',
+            thumbnail: _widenThumb(
+              (summary['thumbnail'] as Map?)?['source'] as String?,
+              1024,
+            ),
           ),
-        ),
-      );
-    } catch (_) {
-      summary = null;
-    }
-
+        );
+        return summary;
+      } catch (_) {
+        return null;
+      }
+    }();
     String? html;
     Object? htmlError;
     try {
@@ -1330,6 +1356,7 @@ class WikiApi {
     } catch (e) {
       htmlError = e;
     }
+    final summary = await summaryFuture;
 
     if (html == null) {
       // Fall back to the extract route, then to the summary alone.
@@ -1356,7 +1383,9 @@ class WikiApi {
       }
     }
 
-    final parsed = parseMobileHtml(html);
+    // Parse off the UI thread: regex over a full article was
+    // blocking first paint on long pages.
+    final parsed = await compute(parseMobileHtml, html);
     final titles = summary?['titles'] as Map<String, dynamic>?;
     final resolvedTitle =
         (titles?['normalized'] as String?) ??
@@ -4043,6 +4072,213 @@ class _SavedPageState extends State<SavedPage> {
 
 // ---------------------------------------------------------------- settings
 
+/// Actual brand glyphs drawn at one size: GitHub Octocat,
+/// Instagram camera, Buy Me a Coffee cup, and @ for email.
+class _BrandIcon extends StatelessWidget {
+  const _BrandIcon(this.kind, this.color);
+  final String kind; // github | instagram | coffee | email
+  final Color color;
+  @override
+  Widget build(BuildContext context) {
+    if (kind == 'email') {
+      return Text(
+        '@',
+        style: TextStyle(
+          fontSize: 30,
+          height: 1,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
+      );
+    }
+    return CustomPaint(
+      size: const Size(30, 30),
+      painter: _BrandPainter(kind, color),
+    );
+  }
+}
+
+class _BrandPainter extends CustomPainter {
+  _BrandPainter(this.kind, this.color);
+  final String kind;
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()..color = color;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.4;
+    final w = size.width, h = size.height;
+    switch (kind) {
+      case 'github':
+        // Octocat: round head, pointed ears, sitting body/tail.
+        final path = Path()
+          ..moveTo(w * .22, h * .30)
+          ..lineTo(w * .18, h * .08)
+          ..lineTo(w * .38, h * .18)
+          ..quadraticBezierTo(w * .50, h * .12, w * .62, h * .18)
+          ..lineTo(w * .82, h * .08)
+          ..lineTo(w * .78, h * .30)
+          ..quadraticBezierTo(w * .88, h * .48, w * .80, h * .62)
+          ..quadraticBezierTo(w * .86, h * .82, w * .68, h * .90)
+          ..lineTo(w * .62, h * .78)
+          ..lineTo(w * .56, h * .92)
+          ..lineTo(w * .44, h * .92)
+          ..lineTo(w * .38, h * .78)
+          ..lineTo(w * .32, h * .90)
+          ..quadraticBezierTo(w * .14, h * .82, w * .20, h * .62)
+          ..quadraticBezierTo(w * .12, h * .48, w * .22, h * .30)
+          ..close();
+        canvas.drawPath(path, paint);
+      case 'instagram':
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(w * .08, h * .08, w * .84, h * .84),
+            Radius.circular(w * .26),
+          ),
+          stroke,
+        );
+        canvas.drawCircle(Offset(w / 2, h / 2), w * .20, stroke);
+        canvas.drawCircle(Offset(w * .76, h * .24), 2.2, paint);
+      case 'coffee':
+        final cup = Path()
+          ..moveTo(w * .16, h * .30)
+          ..lineTo(w * .72, h * .30)
+          ..lineTo(w * .66, h * .78)
+          ..quadraticBezierTo(w * .64, h * .88, w * .54, h * .88)
+          ..lineTo(w * .34, h * .88)
+          ..quadraticBezierTo(w * .24, h * .88, w * .22, h * .78)
+          ..close();
+        canvas.drawPath(cup, paint);
+        canvas.drawArc(
+          Rect.fromLTWH(w * .66, h * .36, w * .28, h * .34),
+          -1.2,
+          2.4,
+          false,
+          stroke,
+        );
+        canvas.drawLine(
+          Offset(w * .12, h * .95),
+          Offset(w * .80, h * .95),
+          stroke,
+        );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BrandPainter old) =>
+      old.kind != kind || old.color != color;
+}
+
+/// Collapsed language picker: a few rows, Show all with a
+/// plain down chevron, and auto-retract once scrolled away.
+class _LanguageGroup extends StatefulWidget {
+  const _LanguageGroup({
+    required this.pal,
+    required this.selected,
+    required this.labelOf,
+    required this.onPick,
+    this.includeSystem = false,
+  });
+  final Palette pal;
+  final String selected;
+  final String Function(String, String, String) labelOf;
+  final ValueChanged<String> onPick;
+  final bool includeSystem;
+  @override
+  State<_LanguageGroup> createState() => _LanguageGroupState();
+}
+
+class _LanguageGroupState extends State<_LanguageGroup> {
+  bool _expanded = false;
+  final _key = GlobalKey();
+
+  bool _onScroll(ScrollNotification n) {
+    if (!_expanded) return false;
+    final ctx = _key.currentContext;
+    final box = ctx?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached) return false;
+    final top = box.localToGlobal(Offset.zero).dy;
+    final bottom = top + box.size.height;
+    final viewH = MediaQuery.sizeOf(context).height;
+    if (bottom < 0 || top > viewH) {
+      setState(() => _expanded = false);
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = widget.pal;
+    final entries = <(String, String)>[
+      if (widget.includeSystem) ('', 'System language'),
+      for (final (code, name, native) in wikiLanguages)
+        (code, widget.labelOf(code, name, native)),
+    ];
+    // Selected first so the collapsed rows always show it.
+    entries.sort((a, b) {
+      if (a.$1 == widget.selected) return -1;
+      if (b.$1 == widget.selected) return 1;
+      return 0;
+    });
+    final shown = _expanded ? entries : entries.take(8).toList();
+    return NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: Padding(
+        key: _key,
+        padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                for (final (code, label) in shown)
+                  _wordButton(
+                    pal,
+                    label,
+                    () => widget.onPick(code),
+                    filled: widget.selected == code,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            InkWell(
+              onTap: () => setState(() => _expanded = !_expanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _expanded
+                          ? Icons.keyboard_arrow_up
+                          : Icons.keyboard_arrow_down,
+                      size: 22,
+                      color: pal.ink,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      _expanded ? 'Show less' : 'Show all',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: pal.ink,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
@@ -4443,6 +4679,33 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Widget _arrowButton(
+    Palette pal,
+    IconData icon,
+    String tip,
+    VoidCallback? onTap,
+  ) {
+    final enabled = onTap != null;
+    return Tooltip(
+      message: tip,
+      child: Material(
+        color: Colors.transparent,
+        shape: StadiumBorder(
+          side: BorderSide(color: enabled ? pal.ink : pal.faint),
+        ),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 52,
+            height: 44,
+            child: Icon(icon, size: 24, color: enabled ? pal.ink : pal.faint),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _note(String text) => Padding(
     padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
     child: Text(
@@ -4597,7 +4860,7 @@ class _SettingsPageState extends State<SettingsPage> {
           (
             Icons.info_outline,
             'About',
-            'Version 1.6.10 — Kerosene',
+            'Version 1.6.11 — Sandpaper',
             _aboutContent,
           ),
         ];
@@ -4764,6 +5027,20 @@ class _SettingsPageState extends State<SettingsPage> {
       s.imageQuality,
       (v) => widget.onSettings((st) => st.imageQuality = v),
     ),
+    _note('Preload images on'),
+    _choices(
+      const [
+        ('mobile', 'Mobile Data'),
+        ('wifi', 'Wi-Fi Only'),
+        ('any', 'Any Network'),
+      ],
+      s.preloadImages,
+      (v) => widget.onSettings((st) => st.preloadImages = v),
+    ),
+    _note(
+      'Articles always show text first. Preloading only decides '
+      'when pictures may load ahead in the background.',
+    ),
     _note('Contents position'),
     _choices(
       const [('bottom', 'Bottom pill'), ('side', 'Side tab')],
@@ -4832,44 +5109,80 @@ class _SettingsPageState extends State<SettingsPage> {
       icon: Icons.bookmark_added_outlined,
     ),
     _label('HOME LAYOUT ORDER'),
-    for (var i = 0; i < s.homeSections.length; i++)
-      Padding(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-        child: Row(
+    // Rows glide to their new place; end arrows stay visible
+    // but disabled, never disappearing.
+    Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+      child: SizedBox(
+        height: s.homeSections.length * 56,
+        child: Stack(
           children: [
-            Expanded(
-              child: Text(
-                const {
-                  'continue': 'Continue reading',
-                  'featured': 'Featured article',
-                  'most': 'Most read today',
-                  'onthisday': 'On this day',
-                }[s.homeSections[i]]!,
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: pal.ink,
+            for (var i = 0; i < s.homeSections.length; i++)
+              AnimatedPositioned(
+                key: ValueKey('home-order-${s.homeSections[i]}'),
+                duration: s.reduceAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 380),
+                curve: Curves.easeOutCubic,
+                top: i * 56,
+                left: 0,
+                right: 0,
+                height: 56,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        const {
+                          'continue': 'Continue reading',
+                          'featured': 'Featured article',
+                          'most': 'Most read today',
+                          'onthisday': 'On this day',
+                        }[s.homeSections[i]]!,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: pal.ink,
+                        ),
+                      ),
+                    ),
+                    _arrowButton(
+                      pal,
+                      Icons.keyboard_arrow_up,
+                      'Move up',
+                      i > 0
+                          ? () {
+                              final order = s.homeSections;
+                              final item = order.removeAt(i);
+                              order.insert(i - 1, item);
+                              widget.onSettings(
+                                (st) => st.homeOrder = order.join(','),
+                              );
+                            }
+                          : null,
+                    ),
+                    const SizedBox(width: 8),
+                    _arrowButton(
+                      pal,
+                      Icons.keyboard_arrow_down,
+                      'Move down',
+                      i < s.homeSections.length - 1
+                          ? () {
+                              final order = s.homeSections;
+                              final item = order.removeAt(i);
+                              order.insert(i + 1, item);
+                              widget.onSettings(
+                                (st) => st.homeOrder = order.join(','),
+                              );
+                            }
+                          : null,
+                    ),
+                  ],
                 ),
               ),
-            ),
-            _wordButton(pal, 'Up', () {
-              if (i == 0) return;
-              final order = s.homeSections;
-              final item = order.removeAt(i);
-              order.insert(i - 1, item);
-              widget.onSettings((st) => st.homeOrder = order.join(','));
-            }, filled: false),
-            const SizedBox(width: 8),
-            _wordButton(pal, 'Down', () {
-              final order = s.homeSections;
-              if (i >= order.length - 1) return;
-              final item = order.removeAt(i);
-              order.insert(i + 1, item);
-              widget.onSettings((st) => st.homeOrder = order.join(','));
-            }, filled: false),
           ],
         ),
       ),
+    ),
     _toggle(
       'Search history',
       'Recent searches in the Search tab.',
@@ -4906,21 +5219,12 @@ class _SettingsPageState extends State<SettingsPage> {
       'Current: ${languageName(s.lang)} (${WikiApiConfig.host(s.lang)}). '
       'Feed, search, categories and articles follow this language.',
     ),
-    Padding(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          for (final (code, name, native) in wikiLanguages)
-            _wordButton(
-              pal,
-              native == name ? name : '$name · $native',
-              () => widget.onSettings((st) => st.lang = code),
-              filled: s.lang == code,
-            ),
-        ],
-      ),
+    _LanguageGroup(
+      pal: pal,
+      selected: s.lang,
+      labelOf: (code, name, native) =>
+          native == name ? name : '$name · $native',
+      onPick: (code) => widget.onSettings((st) => st.lang = code),
     ),
     _label('ARTICLE LANGUAGE PAIR'),
     _note(
@@ -4929,47 +5233,23 @@ class _SettingsPageState extends State<SettingsPage> {
       'above never changes.',
     ),
     _note('Primary article language'),
-    Padding(
-      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          for (final (code, name, _) in wikiLanguages)
-            _wordButton(
-              pal,
-              name,
-              () => widget.onSettings((st) => st.articlePrimaryLang = code),
-              filled: s.articlePrimaryLang == code,
-            ),
-        ],
-      ),
+    _LanguageGroup(
+      pal: pal,
+      selected: s.articlePrimaryLang,
+      labelOf: (code, name, native) => name,
+      onPick: (code) => widget.onSettings((st) => st.articlePrimaryLang = code),
     ),
     _note(
       'Secondary article language'
       '${s.articleSecondaryLang.isEmpty ? ' (system language)' : ''}',
     ),
-    Padding(
-      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          _wordButton(
-            pal,
-            'System language',
-            () => widget.onSettings((st) => st.articleSecondaryLang = ''),
-            filled: s.articleSecondaryLang.isEmpty,
-          ),
-          for (final (code, name, _) in wikiLanguages)
-            _wordButton(
-              pal,
-              name,
-              () => widget.onSettings((st) => st.articleSecondaryLang = code),
-              filled: s.articleSecondaryLang == code,
-            ),
-        ],
-      ),
+    _LanguageGroup(
+      pal: pal,
+      selected: s.articleSecondaryLang,
+      includeSystem: true,
+      labelOf: (code, name, native) => name,
+      onPick: (code) =>
+          widget.onSettings((st) => st.articleSecondaryLang = code),
     ),
   ];
 
@@ -5165,7 +5445,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ),
                               ),
-                              if (version == '1.6.10')
+                              if (version == '1.6.11')
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -5213,9 +5493,34 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   List<Widget> _experimentalContent() => [
-    _note(
-      'Experimental features are early and off by default. '
-      'Turning one off never touches your saved articles.',
+    Padding(
+      padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: pal.highlight,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: pal.faint),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(Icons.warning_amber_rounded, size: 26, color: pal.ink),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                'Experimental features are still being developed '
+                'and refined. They may behave unexpectedly or '
+                'break certain features. If something misbehaves, '
+                'turn the feature off and the app returns to '
+                'normal. Your saved articles and settings stay '
+                'safe either way.',
+                style: TextStyle(fontSize: 14.5, height: 1.5, color: pal.ink),
+              ),
+            ),
+          ],
+        ),
+      ),
     ),
     _label('START TAB'),
     _choices(
@@ -5337,7 +5642,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             Text(
-              'Version 1.6.10 — Kerosene',
+              'Version 1.6.11 — Sandpaper',
               style: TextStyle(fontSize: 15, color: p.muted),
             ),
             heading(Icons.menu_book_outlined, 'About the application'),
@@ -5372,26 +5677,47 @@ class _SettingsPageState extends State<SettingsPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             heading(Icons.person_outline, 'About the developer'),
-            body('Built by Aby Bijo.'),
+            // Name largest, both bold and centred.
+            const SizedBox(height: 4),
+            Center(
+              child: Text(
+                'Built with Love',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: p.ink,
+                ),
+              ),
+            ),
+            Center(
+              child: Text(
+                'Aby Bijo',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: _serif,
+                  fontFamilyFallback: _serifFallback,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                  color: p.ink,
+                ),
+              ),
+            ),
             const SizedBox(height: 16),
             SizedBox(
-              height: 96,
+              height: 92,
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final (icon, label, url) in const [
-                    (Icons.code, 'GitHub', 'https://github.com/AbyBijo'),
+                  for (final (kind, label, url) in const [
+                    ('github', 'GitHub', 'https://github.com/AbyBijo'),
                     (
-                      Icons.camera_alt_outlined,
-                      'Developer Instagram',
+                      'instagram',
+                      'Instagram',
                       'https://www.instagram.com/aby_bijo/',
                     ),
-                    (Icons.language, 'Website', 'https://abybijo.web.app'),
-                    (
-                      Icons.coffee_outlined,
-                      'Buy Me a Coffee',
-                      'https://buymeacoffee.com/AbyBijo',
-                    ),
+                    ('email', 'Email', 'mailto:abybijo1978@gmail.com'),
+                    ('coffee', 'Coffee', 'https://buymeacoffee.com/AbyBijo'),
                   ]) ...[
                     Expanded(
                       child: Material(
@@ -5410,20 +5736,22 @@ class _SettingsPageState extends State<SettingsPage> {
                           },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 16,
+                              horizontal: 4,
+                              vertical: 14,
                             ),
                             child: Column(
                               mainAxisAlignment: MainAxisAlignment.center,
                               children: [
-                                Icon(icon, size: 24, color: p.ink),
+                                _BrandIcon(kind, p.ink),
                                 const SizedBox(height: 8),
                                 Text(
                                   label,
+                                  maxLines: 1,
+                                  softWrap: false,
+                                  overflow: TextOverflow.ellipsis,
                                   textAlign: TextAlign.center,
                                   style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.25,
+                                    fontSize: 12.5,
                                     fontWeight: FontWeight.w700,
                                     color: p.ink,
                                   ),
@@ -5434,7 +5762,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                     ),
-                    if (label != 'Buy Me a Coffee') const SizedBox(width: 8),
+                    if (label != 'Coffee') const SizedBox(width: 8),
                   ],
                 ],
               ),
@@ -5860,6 +6188,8 @@ class _ArticlePageState extends State<ArticlePage> {
   bool _controlsVisible = true;
   double _progress = 0;
   bool _speaking = false;
+  bool _imagesReady = false;
+  Timer? _imagesTimer;
   int _speakingParagraph = -1;
   List<String> _ttsSentences = [];
   List<int> _ttsParagraphOf = [];
@@ -5889,6 +6219,7 @@ class _ArticlePageState extends State<ArticlePage> {
     });
     if (widget.offline != null && widget.offline!.extract.isNotEmpty) {
       _setArticle(widget.offline!);
+      _imagesReady = true;
       _restorePosition();
     } else if (!widget.debugStayLoading) {
       _load();
@@ -5898,6 +6229,7 @@ class _ArticlePageState extends State<ArticlePage> {
   @override
   void dispose() {
     _positionTimer?.cancel();
+    _imagesTimer?.cancel();
     _savePosition();
     if (_speaking) {
       _channel.invokeMethod('ttsStop').catchError((_) => null);
@@ -5988,6 +6320,38 @@ class _ArticlePageState extends State<ArticlePage> {
     if (_sections.isNotEmpty) _current = _sections.first.title;
   }
 
+  /// Text paints first. Images follow in the background: at
+  /// once (with precache) when the preload setting allows this
+  /// network, otherwise after a short delay so reading starts
+  /// without waiting on pictures. Nothing preloads by default
+  /// beyond the Wi-Fi-only choice.
+  Future<void> _scheduleImages(Article a) async {
+    var network = 'none';
+    try {
+      network = await _channel.invokeMethod<String>('networkType') ?? 'none';
+    } catch (_) {}
+    if (!mounted) return;
+    if (preloadAllowed(widget.settings.preloadImages, network)) {
+      final urls = <String?>[
+        a.thumbnail,
+        for (final image in a.images.take(6)) image.url,
+      ];
+      for (final url in urls) {
+        if (url == null || url.isEmpty) continue;
+        precacheImage(
+          NetworkImage(widget.settings.img(url, 'section')),
+          context,
+        ).catchError((_) {});
+      }
+      setState(() => _imagesReady = true);
+    } else {
+      _imagesTimer?.cancel();
+      _imagesTimer = Timer(const Duration(milliseconds: 900), () {
+        if (mounted) setState(() => _imagesReady = true);
+      });
+    }
+  }
+
   Future<void> _load() async {
     try {
       final a = await WikiApi.article(
@@ -6002,6 +6366,7 @@ class _ArticlePageState extends State<ArticlePage> {
       if (!mounted) return;
       setState(() => _setArticle(a));
       _restorePosition();
+      _scheduleImages(a);
     } catch (e) {
       if (!mounted) return;
       if (widget.offline != null &&
@@ -6188,6 +6553,7 @@ class _ArticlePageState extends State<ArticlePage> {
         pal: pal,
         image: block.image!,
         settings: widget.settings,
+        deferred: !_imagesReady,
       );
     }
     // Selection is scoped to one paragraph: a SelectionArea over
@@ -6944,19 +7310,22 @@ class _ArticlePageState extends State<ArticlePage> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              Image.network(
-                                widget.settings.img(a.thumbnail, 'hero'),
-                                fit: BoxFit.cover,
-                                cacheWidth:
-                                    (MediaQuery.sizeOf(context).width *
-                                            MediaQuery.devicePixelRatioOf(
-                                              context,
-                                            ))
-                                        .round()
-                                        .clamp(320, 1440),
-                                errorBuilder: (_, __, ___) =>
-                                    Container(color: pal.greyPill),
-                              ),
+                              if (_imagesReady)
+                                Image.network(
+                                  widget.settings.img(a.thumbnail, 'hero'),
+                                  fit: BoxFit.cover,
+                                  cacheWidth:
+                                      (MediaQuery.sizeOf(context).width *
+                                              MediaQuery.devicePixelRatioOf(
+                                                context,
+                                              ))
+                                          .round()
+                                          .clamp(320, 1440),
+                                  errorBuilder: (_, __, ___) =>
+                                      Container(color: pal.greyPill),
+                                )
+                              else
+                                Container(color: pal.greyPill),
                               DecoratedBox(
                                 decoration: BoxDecoration(
                                   gradient: LinearGradient(
@@ -7417,9 +7786,12 @@ class _ArticlePageState extends State<ArticlePage> {
       child: InkWell(
         customBorder: const CircleBorder(),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Icon(icon, color: pal.ink, size: 22),
+        // Fixed 46x46 for every icon, three dots included, so
+        // the row stays evenly justified.
+        child: SizedBox(
+          width: 46,
+          height: 46,
+          child: Center(child: Icon(icon, color: pal.ink, size: 22)),
         ),
       ),
     );
@@ -7428,10 +7800,16 @@ class _ArticlePageState extends State<ArticlePage> {
 
 /// In-article image with its caption, at reading width.
 class _SectionImage extends StatelessWidget {
-  const _SectionImage({required this.pal, required this.image, this.settings});
+  const _SectionImage({
+    required this.pal,
+    required this.image,
+    this.settings,
+    this.deferred = false,
+  });
   final Palette pal;
   final ArticleImage image;
   final ReaderSettings? settings;
+  final bool deferred;
 
   @override
   Widget build(BuildContext context) {
@@ -7447,23 +7825,27 @@ class _SectionImage extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             child: AspectRatio(
               aspectRatio: 4 / 3,
-              child: Image.network(
-                settings?.img(image.url, 'section') ?? image.url,
-                width: double.infinity,
-                fit: BoxFit.cover,
-                cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
-                    .round()
-                    .clamp(320, 1200),
-                loadingBuilder: (_, child, progress) =>
-                    progress == null ? child : Container(color: pal.greyPill),
-                errorBuilder: (_, __, ___) => Container(
-                  color: pal.greyPill,
-                  child: Icon(
-                    Icons.image_not_supported_outlined,
-                    color: pal.muted,
-                  ),
-                ),
-              ),
+              child: deferred
+                  ? Container(color: pal.greyPill)
+                  : Image.network(
+                      settings?.img(image.url, 'section') ?? image.url,
+                      width: double.infinity,
+                      fit: BoxFit.cover,
+                      cacheWidth:
+                          (width * MediaQuery.devicePixelRatioOf(context))
+                              .round()
+                              .clamp(320, 1200),
+                      loadingBuilder: (_, child, progress) => progress == null
+                          ? child
+                          : Container(color: pal.greyPill),
+                      errorBuilder: (_, __, ___) => Container(
+                        color: pal.greyPill,
+                        child: Icon(
+                          Icons.image_not_supported_outlined,
+                          color: pal.muted,
+                        ),
+                      ),
+                    ),
             ),
           ),
           if (image.caption.isNotEmpty) ...[

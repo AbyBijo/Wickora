@@ -391,12 +391,18 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(hits.first.thumbnail, isNull);
     expect(hits.last.thumbnail, contains('k.jpg'));
     expect(browseCategories.length, 10);
-    expect(changelogEntries.first.$1, '1.6.10');
-    expect(changelogEntries.first.$2, 'Kerosene');
+    expect(changelogEntries.first.$1, '1.6.11');
+    expect(changelogEntries.first.$2, 'Sandpaper');
     final settings = ReaderSettings.fromJson(
       ReaderSettings(showTabIcons: false).toJson(),
     );
     expect(settings.showTabIcons, isFalse);
+    expect(ReaderSettings().preloadImages, 'wifi');
+    expect(preloadAllowed('wifi', 'wifi'), isTrue);
+    expect(preloadAllowed('wifi', 'mobile'), isFalse);
+    expect(preloadAllowed('mobile', 'mobile'), isTrue);
+    expect(preloadAllowed('any', 'other'), isTrue);
+    expect(preloadAllowed('any', 'none'), isFalse);
   });
 
   testWidgets('settings categories open own pages; tab icons toggle', (
@@ -449,7 +455,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('About'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Version 1.6.10 — Kerosene'), findsOneWidget);
+    expect(find.text('Version 1.6.11 — Sandpaper'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Changelog'),
       160,
@@ -458,7 +464,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Changelog'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Version 1.6.10 — Kerosene'), findsWidgets);
+    expect(find.text('Version 1.6.11 — Sandpaper'), findsWidgets);
     expect(find.text('Current'), findsOneWidget);
     for (var i = 0; i < 5; i++) {
       await tester.drag(find.byType(ListView).last, const Offset(0, -700));
@@ -633,9 +639,12 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('GitHub'), findsOneWidget);
-    expect(find.text('Developer Instagram'), findsOneWidget);
-    expect(find.text('Website'), findsOneWidget);
-    expect(find.text('Buy Me a Coffee'), findsOneWidget);
+    expect(find.text('Instagram'), findsOneWidget);
+    expect(find.text('Email'), findsOneWidget);
+    expect(find.text('Built with Love'), findsOneWidget);
+    expect(find.text('Aby Bijo'), findsOneWidget);
+    expect(find.text('Coffee'), findsOneWidget);
+
     for (
       var i = 0;
       i < 6 && find.text('Replay onboarding').evaluate().isEmpty;

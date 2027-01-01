@@ -1,7 +1,7 @@
 name: wickora
 description: "Wickora — a calm Wikipedia reader for Android."
 publish_to: "none"
-version: 1.6.10+8
+version: 1.6.11+9
 
 environment:
   sdk: ^3.14.0

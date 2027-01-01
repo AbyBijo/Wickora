@@ -1,6 +1,6 @@
 # Wickora
 
-Current version: **1.6.10 — Kerosene**.
+Current version: **1.6.11 — Sandpaper**.
 
 **Wikipedia, made calm to read.**
 

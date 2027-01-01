@@ -3,6 +3,8 @@ package com.abybijo.wickora
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.app.Activity
@@ -219,6 +221,24 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     // App-private storage for saved articles and settings.
                     "getFilesDir" -> result.success(filesDir.absolutePath)
+
+                    // Current network kind for image preloading.
+                    "networkType" -> {
+                        val cm = getSystemService(ConnectivityManager::class.java)
+                        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                        result.success(
+                            when {
+                                caps == null -> "none"
+                                caps.hasTransport(
+                                    NetworkCapabilities.TRANSPORT_WIFI,
+                                ) -> "wifi"
+                                caps.hasTransport(
+                                    NetworkCapabilities.TRANSPORT_CELLULAR,
+                                ) -> "mobile"
+                                else -> "other"
+                            },
+                        )
+                    }
 
                     // Open a URL (e.g. the article on Wikipedia) in the browser.
                     "openUrl" -> {
