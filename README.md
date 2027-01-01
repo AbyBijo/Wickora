@@ -1,5 +1,7 @@
 # Wickora
 
+Current version: **1.6.0 — Steps**.
+
 **Wikipedia, made calm to read.**
 
 Wickora is an independent Wikipedia reader for Android, built with Flutter.
@@ -18,7 +20,9 @@ on the action that matters most — **Contents**.
 
 - **Home** — search right on Home, featured article, most read today,
   and a random article.
-- **Search** — live Wikipedia search with plain, uncluttered results.
+- **Search** — live Wikipedia search with thumbnails, plus browse
+  categories (Science, History, Geography and more) that open
+  their articles with thumbnails.
 - **Article reader** — the lead image runs full-bleed to the top of the
   screen with the buttons floating on it; a large serif title; bigger body
   text at a comfortable measure; links as soft underlines in the text
@@ -33,16 +37,17 @@ on the action that matters most — **Contents**.
 - **Download PDF** — any article as a clean A4 PDF in
   Downloads/Wickora: full text, every image with its caption, no
   watermark. Image quality (Standard / High) lives in Settings.
-- **Settings** — grouped appearance, reading, home, language (thirty
-  Wikipedia languages), saved, download and storage options, plus an
-  About page with licences and the design inspiration credit.
+- **Settings** — each category (Appearance, Reading, Home, Language
+  with thirty Wikipedia languages, Saved, Downloads, Storage,
+  About) opens its own page. About carries licences, the design
+  inspiration credit and a named changelog.
 
 ## Design credit
 
-The reading-screen design follows the principles in Mahsa Nasiri's
-Wikipedia redesign concept reel — line length around forty characters,
+Inspiration from Mahsa Nasiri, whose Wikipedia redesign concept
+set the reading principles — line length around forty characters,
 quiet underlined links, and a word label for the main action:
-https://www.instagram.com/reel/Dhn0woGvz9K/
+https://www.instagram.com/uidesignmahsa/
 
 ## Download
 

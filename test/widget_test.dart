@@ -310,4 +310,117 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(find.text('Larger'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
   });
+
+  test('parseSearchHits keeps order, thumbnails and descriptions', () {
+    final hits = parseSearchHits({
+      'query': {
+        'pages': [
+          {
+            'title': 'Kerala',
+            'index': 2,
+            'description': 'State in India',
+            'thumbnail': {'source': 'https://upload.wikimedia.org/k.jpg'},
+          },
+          {'title': 'Moon', 'index': 1, 'extract': 'Natural satellite'},
+          {'title': 'Missing', 'index': 3, 'missing': true},
+        ],
+      },
+    });
+    expect(hits.map((h) => h.title), ['Moon', 'Kerala']);
+    expect(hits.first.snippet, 'Natural satellite');
+    expect(hits.first.thumbnail, isNull);
+    expect(hits.last.thumbnail, contains('k.jpg'));
+    expect(browseCategories.length, 10);
+    expect(changelogEntries.first.$2, 'Steps');
+    final settings = ReaderSettings.fromJson(
+      ReaderSettings(showTabIcons: false).toJson(),
+    );
+    expect(settings.showTabIcons, isFalse);
+  });
+
+  testWidgets('settings categories open own pages; tab icons toggle', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    // Tab icons visible by default.
+    expect(find.byIcon(Icons.home), findsOneWidget);
+    await tester.tap(find.text('Settings').last);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Appearance'), findsOneWidget);
+    expect(find.text('Reading'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('Appearance'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(find.text('Show icons on tabs'), findsOneWidget);
+    expect(find.text('Back'), findsOneWidget);
+    // Turn tab icons off from inside the Appearance page.
+    await tester.tap(find.text('On').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Back'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byIcon(Icons.home), findsNothing);
+    expect(find.byIcon(Icons.search_outlined), findsNothing);
+    expect(find.text('Home'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('about shows version name and changelog sheet', (tester) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('Settings').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.scrollUntilVisible(
+      find.text('About'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('About'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Version 1.6.0 — Steps'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Changelog'),
+      160,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Changelog'));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Version 1.6.0 — Steps'), findsWidgets);
+    expect(find.text('Current'), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.drag(find.byType(ListView).last, const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Paper Boat'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('search tab shows browse categories', (tester) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('Search').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('BROWSE CATEGORIES'), findsOneWidget);
+    expect(find.text('Science'), findsOneWidget);
+    expect(find.text('History'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 3));
+  });
 }
