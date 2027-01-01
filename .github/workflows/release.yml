@@ -179,8 +179,14 @@ jobs:
           storeFile=$PWD/android/app/wickora-release.jks
           EOF
           chmod 600 android/key.properties
-          if ! keytool -list -keystore android/app/wickora-release.jks -storepass "$CLEAN_STORE_PW" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+          echo "Decoded keystore size: $(stat -c%s android/app/wickora-release.jks) bytes"
+          if keytool -list -storetype PKCS12 -keystore android/app/wickora-release.jks -storepass "$CLEAN_STORE_PW" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            echo "Keystore validated as PKCS12."
+          elif keytool -list -storetype JKS -keystore android/app/wickora-release.jks -storepass "$CLEAN_STORE_PW" -alias "$CLEAN_ALIAS" > /dev/null 2>&1; then
+            echo "Keystore validated as JKS."
+          else
             echo "::error::Stage failed: keytool validation (check ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS)"
+            keytool -list -storetype PKCS12 -keystore android/app/wickora-release.jks -storepass "$CLEAN_STORE_PW" 2>&1 | head -n 3 || true
             exit 1
           fi
           echo "Release keystore prepared and validated."
