@@ -88,6 +88,8 @@ jobs:
             exit 1
           fi
           echo "Release keystore prepared and validated."
+          echo "Signing certificate SHA-256 fingerprint:"
+          keytool -list -v -keystore android/app/wickora-release.jks -storepass "$CLEAN_STORE_PW" -alias "$CLEAN_ALIAS" 2>/dev/null | grep -i "SHA256:" || true
 
       - name: Set up Flutter 3.50.3
         uses: subosito/flutter-action@v2
