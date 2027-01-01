@@ -84,7 +84,7 @@ class Article {
     description: (j['description'] as String?) ?? '',
     extract: (j['extract'] as String?) ?? '',
     thumbnail: j['thumbnail'] as String?,
-    links: ((j['links'] as List?) ?? const []).cast<String>(),
+    links: List<String>.of(((j['links'] as List?) ?? const []).cast<String>()),
     images: ((j['images'] as List?) ?? const [])
         .map((e) => ArticleImage.fromJson(e as Map<String, dynamic>))
         .where((i) => i.url.isNotEmpty)
@@ -134,7 +134,7 @@ class Section {
   factory Section.fromJson(Map<String, dynamic> j) => Section(
     (j['title'] as String?) ?? '',
     (j['level'] as num?)?.toInt() ?? 2,
-    ((j['paragraphs'] as List?) ?? const []).cast<String>(),
+    List<String>.of(((j['paragraphs'] as List?) ?? const []).cast<String>()),
     images: ((j['images'] as List?) ?? const [])
         .map((e) => ArticleImage.fromJson(e as Map<String, dynamic>))
         .where((i) => i.url.isNotEmpty)
@@ -483,55 +483,117 @@ class Store {
 
 // ---------------------------------------------------------------- api
 
+/// Central Wikipedia API configuration: hosts, headers, timeouts.
+class WikiApiConfig {
+  static const userAgent =
+      'Wickora/1.0.2 (Android; contact: abybijo1978@gmail.com)';
+  static const connectTimeout = Duration(seconds: 12);
+  static const requestTimeout = Duration(seconds: 15);
+  static const responseTimeout = Duration(seconds: 25);
+  static const articleTimeout = Duration(seconds: 50);
+  static const maxAttempts = 2;
+  static String host(String lang) => '$lang.wikipedia.org';
+}
+
+/// Typed API failure carrying the HTTP status when there is one.
+class WikiApiException implements Exception {
+  WikiApiException(this.message, {this.statusCode, this.uri});
+  final String message;
+  final int? statusCode;
+  final Uri? uri;
+  @override
+  String toString() =>
+      statusCode == null ? message : '$message (HTTP $statusCode)';
+}
+
+/// One endpoint result for Settings > API diagnostics.
+class ApiCheck {
+  const ApiCheck(this.name, this.ok, this.detail, this.millis);
+  final String name;
+  final bool ok;
+  final String detail;
+  final int millis;
+}
+
+class _CacheEntry<T> {
+  _CacheEntry(this.value, this.at);
+  final T value;
+  final DateTime at;
+  bool fresh(Duration ttl) => DateTime.now().difference(at) < ttl;
+}
+
 class WikiApi {
   static final _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 20)
+    ..connectionTimeout = WikiApiConfig.connectTimeout
     ..idleTimeout = const Duration(seconds: 30)
-    ..userAgent = 'Wickora/1.0.1 (Android; contact: abybijo1978@gmail.com)';
+    ..autoUncompress = true
+    ..userAgent = WikiApiConfig.userAgent;
 
-  /// One retry on any failure; generous timeouts for slow networks.
+  // In-memory caches with TTLs; feed also serves stale while refreshing.
+  static final _articleCache = <String, _CacheEntry<Article>>{};
+  static final _searchCache = <String, _CacheEntry<List<SearchHit>>>{};
+  static final _feedCache = <String, _CacheEntry<(Article?, List<Article>)>>{};
+
+  /// Bounded retry with backoff; retries network errors, 429 and 5xx.
   static Future<String> _getText(Uri uri, {String accept = '*/*'}) async {
     Object? lastError;
-    for (var attempt = 0; attempt < 2; attempt++) {
+    for (var attempt = 0; attempt < WikiApiConfig.maxAttempts; attempt++) {
       try {
         final req = await _client
             .getUrl(uri)
-            .timeout(const Duration(seconds: 25));
+            .timeout(WikiApiConfig.requestTimeout);
+        req.followRedirects = true;
+        req.maxRedirects = 5;
         req.headers.set(HttpHeaders.acceptHeader, accept);
-        final res = await req.close().timeout(const Duration(seconds: 40));
+        req.headers.set(HttpHeaders.acceptEncodingHeader, 'gzip');
+        req.headers.set(HttpHeaders.userAgentHeader, WikiApiConfig.userAgent);
+        req.headers.set('Api-User-Agent', WikiApiConfig.userAgent);
+        final res = await req.close().timeout(WikiApiConfig.responseTimeout);
         final body = await res
             .transform(utf8.decoder)
             .join()
-            .timeout(const Duration(seconds: 40));
+            .timeout(WikiApiConfig.responseTimeout);
         if (res.statusCode == 404) {
-          throw const HttpException('Article not found (404)');
+          throw WikiApiException(
+            'Article not found',
+            statusCode: 404,
+            uri: uri,
+          );
         }
         if (res.statusCode != 200) {
-          throw HttpException('Wikipedia returned ${res.statusCode}');
+          throw WikiApiException(
+            'Wikipedia returned an error',
+            statusCode: res.statusCode,
+            uri: uri,
+          );
         }
         return body;
       } catch (e) {
         lastError = e;
-        if (e is HttpException && e.message.contains('404')) rethrow;
-        if (attempt == 0) {
-          await Future<void>.delayed(const Duration(milliseconds: 700));
-        }
+        final retryable =
+            e is! WikiApiException ||
+            e.statusCode == 429 ||
+            (e.statusCode ?? 0) >= 500;
+        if (!retryable || attempt == WikiApiConfig.maxAttempts - 1) rethrow;
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 500 : 1200),
+        );
       }
     }
-    throw lastError ?? const HttpException('Could not reach Wikipedia');
+    throw lastError ?? WikiApiException('Could not reach Wikipedia', uri: uri);
   }
 
   static Future<dynamic> _getJson(Uri uri) async =>
       jsonDecode(await _getText(uri, accept: 'application/json'));
 
   static Uri _api(String lang, Map<String, String> params) => Uri.https(
-    '$lang.wikipedia.org',
+    WikiApiConfig.host(lang),
     '/w/api.php',
     {'format': 'json', 'formatversion': '2', ...params},
   );
 
   static Uri _rest(String lang, String path) =>
-      Uri.https('$lang.wikipedia.org', '/api/rest_v1/$path');
+      Uri.https(WikiApiConfig.host(lang), '/api/rest_v1/$path');
 
   static String _titlePath(String title) =>
       Uri.encodeComponent(title.replaceAll(' ', '_'));
@@ -542,7 +604,34 @@ class WikiApi {
     return url.replaceFirstMapped(RegExp(r'/(\d+)px-'), (m) => '/${width}px-');
   }
 
+  /// Live diagnostics for Settings > API: summary, search and feed.
+  static Future<List<ApiCheck>> diagnostics(String lang) async {
+    Future<ApiCheck> check(String name, Future<void> Function() run) async {
+      final sw = Stopwatch()..start();
+      try {
+        await run();
+        return ApiCheck(name, true, 'OK', sw.elapsedMilliseconds);
+      } catch (e) {
+        return ApiCheck(name, false, '$e', sw.elapsedMilliseconds);
+      }
+    }
+
+    return Future.wait([
+      check(
+        'Article summary',
+        () => _getJson(_rest(lang, 'page/summary/Moon')),
+      ),
+      check('Search', () => search(lang, 'Moon')),
+      check('Home feed', () => _fetchFeed(lang)),
+    ]);
+  }
+
   static Future<List<SearchHit>> search(String lang, String query) async {
+    final cacheKey = '$lang:${query.trim().toLowerCase()}';
+    final cached = _searchCache[cacheKey];
+    if (cached != null && cached.fresh(const Duration(minutes: 5))) {
+      return cached.value;
+    }
     final data = await _getJson(
       _api(lang, {
         'action': 'query',
@@ -553,54 +642,108 @@ class WikiApi {
       }),
     ) as Map<String, dynamic>;
     final items = ((data['query'] as Map?)?['search'] as List?) ?? const [];
-    return items.map((e) {
+    final hits = items.map((e) {
       final m = e as Map<String, dynamic>;
       final snippet = _htmlToText(m['snippet'] as String? ?? '');
       return SearchHit(m['title'] as String, snippet);
     }).toList();
+    _searchCache[cacheKey] = _CacheEntry(hits, DateTime.now());
+    return hits;
   }
 
   /// Official Wikipedia app route: page/summary for title, short
   /// description and lead image; page/mobile-html for the full body
   /// with exact links and captioned images. Falls back to the plain
   /// extract API if mobile-html is unavailable.
-  static Future<Article> article(String lang, String title) async {
+  static Future<Article> article(
+    String lang,
+    String title, {
+    void Function(Article summary)? onSummary,
+  }) async {
+    final cacheKey = '$lang:$title';
+    final cached = _articleCache[cacheKey];
+    if (cached != null && cached.fresh(const Duration(minutes: 30))) {
+      return cached.value;
+    }
+    final article = await _fetchArticle(
+      lang,
+      title,
+      onSummary: onSummary,
+    ).timeout(WikiApiConfig.articleTimeout);
+    _articleCache[cacheKey] = _CacheEntry(article, DateTime.now());
+    return article;
+  }
+
+  static Future<Article> _fetchArticle(
+    String lang,
+    String title, {
+    void Function(Article summary)? onSummary,
+  }) async {
     final path = _titlePath(title);
+    // Summary first so the article page shows title, description and
+    // hero immediately; body follows from mobile-html.
     Map<String, dynamic>? summary;
+    try {
+      summary = await _getJson(
+        _rest(lang, 'page/summary/$path'),
+      ) as Map<String, dynamic>;
+      final titles = summary['titles'] as Map<String, dynamic>?;
+      onSummary?.call(
+        Article(
+          title:
+              (titles?['normalized'] as String?) ??
+              (summary['title'] as String?) ??
+              title,
+          lang: lang,
+          description: (summary['description'] as String?) ?? '',
+          extract: (summary['extract'] as String?) ?? '',
+          thumbnail: _widenThumb(
+            (summary['thumbnail'] as Map?)?['source'] as String?,
+            1024,
+          ),
+        ),
+      );
+    } catch (_) {
+      summary = null;
+    }
+
     String? html;
     Object? htmlError;
-    await Future.wait([
-      () async {
-        try {
-          summary = await _getJson(
-            _rest(lang, 'page/summary/$path'),
-          ) as Map<String, dynamic>;
-        } catch (_) {
-          summary = null;
-        }
-      }(),
-      () async {
-        try {
-          html = await _getText(
-            _rest(lang, 'page/mobile-html/$path'),
-            accept: 'text/html',
-          );
-        } catch (e) {
-          htmlError = e;
-        }
-      }(),
-    ]);
+    try {
+      html = await _getText(
+        _rest(lang, 'page/mobile-html/$path'),
+        accept: 'text/html',
+      );
+    } catch (e) {
+      htmlError = e;
+    }
 
     if (html == null) {
-      // Last resort: the pre-1.0.1 extract route.
+      // Fall back to the extract route, then to the summary alone.
       try {
         return await _articleFromExtract(lang, title);
       } catch (_) {
-        throw htmlError ?? const HttpException('Could not reach Wikipedia');
+        if (summary != null) {
+          final titles = summary['titles'] as Map<String, dynamic>?;
+          return Article(
+            title:
+                (titles?['normalized'] as String?) ??
+                (summary['title'] as String?) ??
+                title,
+            lang: lang,
+            description: (summary['description'] as String?) ?? '',
+            extract: (summary['extract'] as String?) ?? '',
+            thumbnail: _widenThumb(
+              (summary['thumbnail'] as Map?)?['source'] as String?,
+              1024,
+            ),
+          );
+        }
+        throw htmlError ?? WikiApiException('Could not reach Wikipedia');
       }
     }
 
-    final parsed = parseMobileHtml(html!);
+    final parsed = parseMobileHtml(html);
     final titles = summary?['titles'] as Map<String, dynamic>?;
     final resolvedTitle =
         (titles?['normalized'] as String?) ??
@@ -729,6 +872,19 @@ class WikiApi {
 
   /// Featured + most-read from the REST feed. Returns (featured, mostRead).
   static Future<(Article?, List<Article>)> feed(String lang) async {
+    final cached = _feedCache[lang];
+    if (cached != null && cached.fresh(const Duration(minutes: 15))) {
+      return cached.value;
+    }
+    if (cached != null) {
+      // Stale-while-revalidate: show the old feed now, refresh behind.
+      unawaited(_fetchFeed(lang).catchError((_) => cached.value));
+      return cached.value;
+    }
+    return _fetchFeed(lang);
+  }
+
+  static Future<(Article?, List<Article>)> _fetchFeed(String lang) async {
     final now = DateTime.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
     final uri = _rest(
@@ -764,7 +920,9 @@ class WikiApi {
         ),
       );
     }
-    return (featured, most);
+    final result = (featured, most);
+    _feedCache[lang] = _CacheEntry(result, DateTime.now());
+    return result;
   }
 }
 
@@ -830,12 +988,17 @@ const _sansFallback = ['WickoraSansMl'];
 // ---------------------------------------------------------------- app
 
 class WickoraApp extends StatefulWidget {
-  const WickoraApp({super.key});
+  const WickoraApp({super.key, this.debugInitialRecent});
+
+  /// Test seam: seeds recent titles (may be an unmodifiable list,
+  /// which must never break article navigation).
+  final List<String>? debugInitialRecent;
   @override
   State<WickoraApp> createState() => _WickoraAppState();
 }
 
 class _WickoraAppState extends State<WickoraApp> {
+  final _navigatorKey = GlobalKey<NavigatorState>();
   Store? _store;
   ReadingTheme _theme = ReadingTheme.light;
   double _textScale = 1.0;
@@ -850,6 +1013,9 @@ class _WickoraAppState extends State<WickoraApp> {
   @override
   void initState() {
     super.initState();
+    if (widget.debugInitialRecent != null) {
+      _recent = List<String>.of(widget.debugInitialRecent!);
+    }
     _boot();
   }
 
@@ -868,10 +1034,17 @@ class _WickoraAppState extends State<WickoraApp> {
       _textScale = (settings['textScale'] as num?)?.toDouble() ?? 1.0;
       _lang = (settings['lang'] as String?) ?? 'en';
       _pdfQuality = (settings['pdfQuality'] as String?) ?? 'standard';
-      _saved = ((saved['articles'] as List?) ?? const [])
-          .map((e) => Article.fromJson(e as Map<String, dynamic>))
-          .toList();
-      _recent = ((recent['titles'] as List?) ?? const []).cast<String>();
+      _saved = List<Article>.of(
+        ((saved['articles'] as List?) ?? const []).map(
+          (e) => Article.fromJson(e as Map<String, dynamic>),
+        ),
+      );
+      // Mutable copy: _noteRecent removes/inserts. A cast of the
+      // const empty list is unmodifiable and threw on every tap.
+      _recent = List<String>.of(
+        widget.debugInitialRecent ??
+            ((recent['titles'] as List?) ?? const []).cast<String>(),
+      );
     });
   }
 
@@ -907,22 +1080,23 @@ class _WickoraAppState extends State<WickoraApp> {
   }
 
   void _noteRecent(String title) {
-    setState(() {
-      _recent.remove(title);
-      _recent.insert(0, title);
-      if (_recent.length > 12) _recent = _recent.sublist(0, 12);
-    });
-    _store?.writeJson('recent.json', {'titles': _recent});
+    try {
+      setState(() {
+        _recent = List<String>.of(_recent)
+          ..remove(title)
+          ..insert(0, title);
+        if (_recent.length > 12) _recent = _recent.sublist(0, 12);
+      });
+      _store?.writeJson('recent.json', {'titles': _recent});
+    } catch (_) {
+      // Recent-history bookkeeping must never block navigation.
+    }
   }
 
-  void openArticle(
-    BuildContext context,
-    String title, {
-    String? lang,
-    Article? offline,
-  }) {
-    _noteRecent(title);
-    Navigator.of(context).push(
+  void openArticle(String title, {String? lang, Article? offline}) {
+    // Push first via the navigator key; bookkeeping after, so a
+    // storage/history failure can never swallow the tap.
+    _navigatorKey.currentState?.push(
       MaterialPageRoute(
         builder: (_) => ArticlePage(
           title: title,
@@ -942,12 +1116,14 @@ class _WickoraAppState extends State<WickoraApp> {
         ),
       ),
     );
+    _noteRecent(title);
   }
 
   @override
   Widget build(BuildContext context) {
     final p = pal;
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       title: 'Wickora',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
@@ -969,22 +1145,12 @@ class _WickoraAppState extends State<WickoraApp> {
       home: Builder(
         builder: (context) {
           final pages = [
-            HomePage(
-              pal: p,
-              lang: _lang,
-              recent: _recent,
-              onOpen: (t) => openArticle(context, t),
-            ),
-            SearchPage(
-              pal: p,
-              lang: _lang,
-              onOpen: (t) => openArticle(context, t),
-            ),
+            HomePage(pal: p, lang: _lang, recent: _recent, onOpen: openArticle),
+            SearchPage(pal: p, lang: _lang, onOpen: openArticle),
             SavedPage(
               pal: p,
               saved: _saved,
-              onOpen: (a) =>
-                  openArticle(context, a.title, lang: a.lang, offline: a),
+              onOpen: (a) => openArticle(a.title, lang: a.lang, offline: a),
               onRemove: toggleSaved,
             ),
             SettingsPage(
@@ -1520,7 +1686,10 @@ class _ArticleRow extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        child: Padding(
+        splashColor: pal.highlight,
+        highlightColor: pal.highlight,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.fromLTRB(24, 14, 24, 14),
           child: Row(
             children: [
@@ -1805,6 +1974,8 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   String _storageStatus = 'Checking…';
+  bool _testingApi = false;
+  List<ApiCheck> _apiChecks = const [];
 
   Palette get pal => widget.pal;
   ReadingTheme get theme => widget.theme;
@@ -1846,15 +2017,115 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _testApi() async {
+    setState(() {
+      _testingApi = true;
+      _apiChecks = const [];
+    });
+    final checks = await WikiApi.diagnostics(lang);
+    if (mounted) {
+      setState(() {
+        _testingApi = false;
+        _apiChecks = checks;
+      });
+    }
+  }
+
   Future<void> _requestStorage() async {
+    String? status;
     try {
-      final status = await _channel.invokeMethod<String>(
-        'requestStoragePermission',
-      );
-      if (mounted) setState(() => _storageStatus = _statusText(status));
+      status = await _channel.invokeMethod<String>('requestStoragePermission');
     } catch (_) {
+      status = null;
+    }
+    if (!mounted) return;
+    setState(() => _storageStatus = _statusText(status));
+    // Never silent: always explain the result, with next actions.
+    final explanation = switch (status) {
+      'not_needed' =>
+        'This Android version grants Wickora access to '
+            'Downloads/Wickora automatically, so there is no '
+            'permission popup to show. PDFs save there directly.',
+      'granted' =>
+        'Storage permission is granted. PDFs save to '
+            'Downloads/Wickora.',
+      'denied' =>
+        'Storage permission was denied. You can grant it in '
+            'app settings, or test the download folder below.',
+      _ =>
+        'Storage status could not be read here. You can open '
+            'app settings or test the download folder below.',
+    };
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: pal.bg,
+        title: Text(
+          'Storage permission',
+          style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          explanation,
+          style: TextStyle(color: pal.ink, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              await _testDownloadFolder();
+            },
+            child: Text(
+              'Test download folder',
+              style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.of(dialogContext).pop();
+              try {
+                await _channel.invokeMethod('openAppSettings');
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Could not open app settings.'),
+                    ),
+                  );
+                }
+              }
+            },
+            child: Text(
+              'Open app settings',
+              style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('Close', style: TextStyle(color: pal.muted)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _testDownloadFolder() async {
+    try {
+      final name = await _channel.invokeMethod<String>('testDownloadFolder');
       if (mounted) {
-        setState(() => _storageStatus = 'Could not request permission here.');
+        setState(
+          () => _storageStatus =
+              'Download folder works: wrote $name to Downloads/Wickora.',
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download folder works: $name saved.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _storageStatus = 'Download folder test failed. $e');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Download folder test failed. $e')),
+        );
       }
     }
   }
@@ -2039,6 +2310,36 @@ class _SettingsPageState extends State<SettingsPage> {
             ],
           ),
         ),
+        label('API'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+          child: Text(
+            'Live data comes from ${WikiApiConfig.host(lang)} '
+            '(official Wikipedia API).',
+            style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _wordButton(
+              pal,
+              _testingApi ? 'Testing…' : 'Test Wikipedia connection',
+              _testingApi ? () {} : _testApi,
+              filled: false,
+            ),
+          ),
+        ),
+        for (final check in _apiChecks)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+            child: Text(
+              '${check.ok ? '✓' : '✗'} ${check.name}: ${check.detail} '
+              '(${check.millis} ms)',
+              style: TextStyle(fontSize: 15, height: 1.45, color: pal.ink),
+            ),
+          ),
         label('ABOUT'),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 40),
@@ -2058,12 +2359,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
 // ---------------------------------------------------------------- article
 
-typedef OpenArticle = void Function(
-  BuildContext,
-  String, {
-  String? lang,
-  Article? offline,
-});
+typedef OpenArticle = void Function(String, {String? lang, Article? offline});
 
 class ArticlePage extends StatefulWidget {
   const ArticlePage({
@@ -2079,7 +2375,11 @@ class ArticlePage extends StatefulWidget {
     required this.onOpen,
     required this.onLanguage,
     required this.onAppearance,
+    this.debugStayLoading = false,
   });
+
+  /// Test seam: render the dedicated loading page without fetching.
+  final bool debugStayLoading;
   final String title;
   final String lang;
   final Article? offline;
@@ -2112,7 +2412,7 @@ class _ArticlePageState extends State<ArticlePage> {
     _scroll.addListener(_trackCurrent);
     if (widget.offline != null && widget.offline!.extract.isNotEmpty) {
       _setArticle(widget.offline!);
-    } else {
+    } else if (!widget.debugStayLoading) {
       _load();
     }
   }
@@ -2138,7 +2438,15 @@ class _ArticlePageState extends State<ArticlePage> {
 
   Future<void> _load() async {
     try {
-      final a = await WikiApi.article(widget.lang, widget.title);
+      final a = await WikiApi.article(
+        widget.lang,
+        widget.title,
+        onSummary: (summary) {
+          if (mounted && _article == null) {
+            setState(() => _setArticle(summary));
+          }
+        },
+      ).timeout(WikiApiConfig.articleTimeout);
       if (!mounted) return;
       setState(() => _setArticle(a));
     } catch (e) {
@@ -2288,6 +2596,17 @@ class _ArticlePageState extends State<ArticlePage> {
                   filled: false,
                 ),
                 const SizedBox(height: 40),
+                Text(
+                  widget.title,
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontFamilyFallback: _serifFallback,
+                    fontSize: 34,
+                    fontWeight: FontWeight.w700,
+                    color: pal.ink,
+                  ),
+                ),
+                const SizedBox(height: 16),
                 Text(_error!, style: TextStyle(fontSize: 17, color: pal.ink)),
                 const SizedBox(height: 18),
                 _wordButton(pal, 'Try again', () {
@@ -2303,7 +2622,52 @@ class _ArticlePageState extends State<ArticlePage> {
     if (_article == null) {
       return Scaffold(
         backgroundColor: pal.bg,
-        body: Center(child: CircularProgressIndicator(color: pal.ink)),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _wordButton(
+                  pal,
+                  'Back',
+                  () => Navigator.of(context).pop(),
+                  filled: false,
+                ),
+                const SizedBox(height: 48),
+                Text(
+                  widget.title,
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontFamilyFallback: _serifFallback,
+                    fontSize: 40,
+                    height: 1.1,
+                    fontWeight: FontWeight.w700,
+                    color: pal.ink,
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        color: pal.ink,
+                        strokeWidth: 2.4,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Text(
+                      'Loading article…',
+                      style: TextStyle(fontSize: 16, color: pal.muted),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       );
     }
     final a = _article!;
@@ -2487,8 +2851,7 @@ class _ArticlePageState extends State<ArticlePage> {
                           textScale: widget.textScale,
                           boldLead: s.level == 1 && para == s.paragraphs.first,
                           leadWord: a.title,
-                          onLink: (t) =>
-                              widget.onOpen(context, t, lang: a.lang),
+                          onLink: (t) => widget.onOpen(t, lang: a.lang),
                         ),
                       for (final image in s.images)
                         _SectionImage(pal: pal, image: image),
@@ -2513,8 +2876,7 @@ class _ArticlePageState extends State<ArticlePage> {
                             text: para,
                             links: a.links,
                             textScale: widget.textScale,
-                            onLink: (t) =>
-                                widget.onOpen(context, t, lang: a.lang),
+                            onLink: (t) => widget.onOpen(t, lang: a.lang),
                           ),
                         for (final image in c.images)
                           _SectionImage(pal: pal, image: image),

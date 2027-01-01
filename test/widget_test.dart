@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    final dir = Directory('/tmp/wickora-test');
+    if (dir.existsSync()) dir.deleteSync(recursive: true);
+    dir.createSync(recursive: true);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('wickora/platform'), (
           call,
@@ -118,5 +123,58 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     final legacy = Article.fromJson({'title': 'Old', 'extract': 'body'});
     expect(legacy.images, isEmpty);
     expect(legacy.sections, isEmpty);
+  });
+
+  testWidgets(
+    'tapping a recent article navigates even with unmodifiable recent list',
+    (tester) async {
+      await tester.pumpWidget(const WickoraApp(debugInitialRecent: ['Moon']));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(seconds: 2));
+      for (var i = 0; i < 6 && find.text('Moon').evaluate().isEmpty; i++) {
+        await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(find.text('Moon'), findsWidgets);
+      await tester.tap(find.text('Moon').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      // Dedicated article page reached: Back + title, loading or
+      // error state (mock HTTP fails fast in tests).
+      expect(find.text('Back'), findsOneWidget);
+      expect(
+        find.text('Loading article…').evaluate().isNotEmpty ||
+            find.text('Try again').evaluate().isNotEmpty,
+        isTrue,
+      );
+      expect(find.text('Moon'), findsWidgets);
+      expect(tester.takeException(), isNull);
+      // Flush HTTP retry timers before the test ends.
+      await tester.pump(const Duration(seconds: 6));
+    },
+  );
+
+  testWidgets('article page loading state is a dedicated page', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ArticlePage(
+          title: 'Kerala',
+          lang: 'en',
+          pal: Palette.light,
+          textScale: 1,
+          isSaved: (_) => false,
+          onToggleSaved: (_) {},
+          onOpen: (_, {lang, offline}) {},
+          onLanguage: () {},
+          onAppearance: () {},
+          debugStayLoading: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Back'), findsOneWidget);
+    expect(find.text('Kerala'), findsOneWidget);
+    expect(find.text('Loading article…'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
   });
 }
