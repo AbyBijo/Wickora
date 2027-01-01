@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -175,7 +176,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
           folders: const [],
           onAddToFolder: (_, __) {},
           onCreateFolder: (_) => 'f1',
-          onOpen: (_, {lang, offline}) {},
+          onOpen: (_, {lang, offline, swipeTitles, replace = false}) {},
           onSettings: (_) {},
           debugStayLoading: true,
         ),
@@ -298,7 +299,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
           folders: const [],
           onAddToFolder: (_, __) {},
           onCreateFolder: (_) => 'f1',
-          onOpen: (_, {lang, offline}) {},
+          onOpen: (_, {lang, offline, swipeTitles, replace = false}) {},
           onSettings: (_) {},
         ),
       ),
@@ -309,6 +310,66 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(find.text('Smaller'), findsOneWidget);
     expect(find.text('Larger'), findsOneWidget);
     expect(find.text('100%'), findsOneWidget);
+  });
+
+  testWidgets('contents tap scrolls to a deep subsection', (tester) async {
+    final filler = List.filled(6, 'reading ' * 60);
+    final article = Article(
+      title: 'Long article',
+      lang: 'en',
+      extract: 'Intro.',
+      sections: [
+        Section('Introduction', 1, filler),
+        for (var i = 1; i <= 6; i++)
+          Section(
+            'Section $i',
+            2,
+            filler,
+            children: [
+              Section('Part $i one', 3, filler),
+              Section(
+                i == 6 ? 'Deep target' : 'Part $i two',
+                3,
+                i == 6 ? [...filler, 'needleword lives here.'] : filler,
+              ),
+            ],
+          ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ArticlePage(
+          title: 'Long article',
+          lang: 'en',
+          offline: article,
+          pal: Palette.light,
+          settings: ReaderSettings(),
+          isSaved: (_) => false,
+          onToggleSaved: (_) => true,
+          folders: const [],
+          onAddToFolder: (_, __) {},
+          onCreateFolder: (_) => 'f1',
+          onOpen: (_, {lang, offline, swipeTitles, replace = false}) {},
+          onSettings: (_) {},
+        ),
+      ),
+    );
+    await tester.pump();
+    // Deep heading starts far below the fold.
+    expect(tester.getTopLeft(find.text('Deep target')).dy, greaterThan(2000));
+    await tester.tap(find.text('Contents'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Find in article'),
+      'Deep target',
+    );
+    await tester.pumpAndSettle();
+    // [0] article heading, [1] contents row, [2] the filter field.
+    await tester.tap(find.text('Deep target').at(1));
+    await tester.pumpAndSettle();
+    final dy = tester.getTopLeft(find.text('Deep target')).dy;
+    expect(dy, greaterThan(0));
+    expect(dy, lessThan(320));
   });
 
   test('parseSearchHits keeps order, thumbnails and descriptions', () {
@@ -331,7 +392,8 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(hits.first.thumbnail, isNull);
     expect(hits.last.thumbnail, contains('k.jpg'));
     expect(browseCategories.length, 10);
-    expect(changelogEntries.first.$2, 'Steps');
+    expect(changelogEntries.first.$1, '1.6.9');
+    expect(changelogEntries.first.$2, 'Bell');
     final settings = ReaderSettings.fromJson(
       ReaderSettings(showTabIcons: false).toJson(),
     );
@@ -388,7 +450,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('About'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Version 1.6.0 — Steps'), findsOneWidget);
+    expect(find.text('Version 1.6.9 — Bell'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Changelog'),
       160,
@@ -397,12 +459,12 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Changelog'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Version 1.6.0 — Steps'), findsWidgets);
+    expect(find.text('Version 1.6.9 — Bell'), findsWidgets);
     expect(find.text('Current'), findsOneWidget);
-    await tester.drag(find.byType(ListView).last, const Offset(0, -700));
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.drag(find.byType(ListView).last, const Offset(0, -700));
-    await tester.pump(const Duration(milliseconds: 400));
+    for (var i = 0; i < 5; i++) {
+      await tester.drag(find.byType(ListView).last, const Offset(0, -700));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
     expect(find.textContaining('Paper Boat'), findsWidgets);
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 3));
@@ -422,5 +484,97 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(find.text('History'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 3));
+  });
+
+  test('new settings round-trip and experimental defaults off', () {
+    final fresh = ReaderSettings();
+    expect(fresh.autoTheme, isFalse);
+    expect(fresh.dailyNotif, isFalse);
+    expect(fresh.expStartTab, 'off');
+    expect(fresh.expProgressBar, isFalse);
+    expect(fresh.expFocusMode, isFalse);
+    expect(fresh.expSwipeArticles, isFalse);
+    expect(fresh.expAutoHistory, isFalse);
+    expect(fresh.expCompactHome, isFalse);
+    expect(fresh.expSerifEverywhere, isFalse);
+    expect(fresh.expReduceData, isFalse);
+    final changed = ReaderSettings(
+      autoTheme: true,
+      imageQuality: 'high',
+      contentsPosition: 'side',
+      homeOrder: 'most,featured,continue,onthisday',
+      articlePrimaryLang: 'en',
+      articleSecondaryLang: 'ml',
+      expProgressBar: true,
+    );
+    final back = ReaderSettings.fromJson(changed.toJson());
+    expect(back.autoTheme, isTrue);
+    expect(back.imageQuality, 'high');
+    expect(back.contentsPosition, 'side');
+    expect(back.homeSections.first, 'most');
+    expect(back.articleSecondaryLang, 'ml');
+    expect(back.expProgressBar, isTrue);
+  });
+
+  test('backup JSON round-trip and validation', () {
+    final backup = encodeBackup(
+      settings: ReaderSettings(lang: 'ml').toJson(),
+      saved: [Article(title: 'Moon', lang: 'en')],
+      folders: const [SavedFolder('f1', 'Space')],
+      recent: const ['Moon'],
+      library: const {
+        'searchHistory': ['moon'],
+      },
+    );
+    final decoded = decodeBackup(jsonEncode(backup));
+    expect(decoded['app'], 'Wickora');
+    expect((decoded['saved'] as List).length, 1);
+    expect(() => decodeBackup('{"app":"Other"}'), throwsFormatException);
+    expect(() => decodeBackup('not json'), throwsFormatException);
+  });
+
+  test('search history dedupes and caps', () {
+    var history = addSearchHistory(const [], 'Moon');
+    history = addSearchHistory(history, 'Earth');
+    history = addSearchHistory(history, 'moon');
+    expect(history, ['moon', 'Earth']);
+    expect(addSearchHistory(history, '  '), history);
+  });
+
+  test('reading position round-trip and unfinished logic', () {
+    const pos = ReadingPosition(
+      title: 'Moon',
+      lang: 'en',
+      offset: 1200,
+      section: 'Orbit',
+      progress: 0.4,
+      updatedAt: 42,
+    );
+    final back = ReadingPosition.fromJson(pos.toJson());
+    expect(back.key, 'en:Moon');
+    expect(back.offset, 1200);
+    expect(back.unfinished, isTrue);
+  });
+
+  test('auto theme hours and image quality widths', () {
+    expect(themeForHour(10, dayStart: 7, nightStart: 19), 'light');
+    expect(themeForHour(21, dayStart: 7, nightStart: 19), 'dark');
+    expect(themeForHour(3, dayStart: 7, nightStart: 19), 'dark');
+    expect(
+      themeForHour(18, dayStart: 7, nightStart: 19, sepiaEvening: true),
+      'sepia',
+    );
+    expect(imageWidthFor('low', 'hero'), 480);
+    expect(imageWidthFor('high', 'thumb'), 320);
+    expect(imageWidthFor('high', 'hero', reduceData: true), 480);
+    expect(
+      sizedImageUrl('https://x/320px-Moon.jpg', 80),
+      'https://x/80px-Moon.jpg',
+    );
+  });
+
+  test('sentence splitting for TTS', () {
+    expect(splitSentences('One. Two? Three!'), ['One.', 'Two?', 'Three!']);
+    expect(splitSentences(''), isEmpty);
   });
 }

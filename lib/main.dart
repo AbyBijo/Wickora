@@ -45,6 +45,8 @@ class Article {
     this.sections = const [],
     this.savedAt,
     this.folderId,
+    this.offlineAt,
+    this.offlineBytes,
   });
 
   final String title;
@@ -65,6 +67,8 @@ class Article {
 
   /// Saved-folder id, or null for the Saved root.
   final String? folderId;
+  final int? offlineAt;
+  final int? offlineBytes;
 
   String get url =>
       'https://$lang.wikipedia.org/wiki/${Uri.encodeComponent(title.replaceAll(' ', '_'))}';
@@ -81,6 +85,8 @@ class Article {
     'sections': sections.map((s) => s.toJson()).toList(),
     'savedAt': savedAt,
     'folderId': folderId,
+    'offlineAt': offlineAt,
+    'offlineBytes': offlineBytes,
   };
 
   factory Article.fromJson(Map<String, dynamic> j) => Article(
@@ -99,12 +105,16 @@ class Article {
         .toList(),
     savedAt: j['savedAt'] as int?,
     folderId: j['folderId'] as String?,
+    offlineAt: j['offlineAt'] as int?,
+    offlineBytes: j['offlineBytes'] as int?,
   );
 
   Article copyWith({
     int? savedAt,
     String? folderId,
     bool clearFolder = false,
+    int? offlineAt,
+    int? offlineBytes,
   }) => Article(
     title: title,
     lang: lang,
@@ -116,6 +126,8 @@ class Article {
     sections: sections,
     savedAt: savedAt ?? this.savedAt,
     folderId: clearFolder ? null : (folderId ?? this.folderId),
+    offlineAt: offlineAt ?? this.offlineAt,
+    offlineBytes: offlineBytes ?? this.offlineBytes,
   );
 }
 
@@ -610,6 +622,26 @@ const browseCategories = <(String, String)>[
 /// Version history shown in About > Changelog, newest first.
 const changelogEntries = <(String, String, String, String)>[
   (
+    '1.6.9',
+    'Bell',
+    '1 Jan 2027',
+    'Reading position memory with Continue reading, optional auto '
+        'theme by time, image quality, offline articles with their '
+        'own Saved tab, daily article notification, home layout '
+        'order, search history, link preview, contents side tab, '
+        'haptics, backup and restore, article language pair with '
+        'per-article translation, listen with text to speech, and '
+        'an Experimental settings page.',
+  ),
+  (
+    '1.6.1',
+    'Steps, mended',
+    '1 Jan 2027',
+    'Contents navigation mended: tapping any section or '
+        'subsection now scrolls to that exact part of the article. '
+        'Find in article lands the same way.',
+  ),
+  (
     '1.6.0',
     'Steps',
     '1 Jan 2027',
@@ -655,6 +687,146 @@ const changelogEntries = <(String, String, String, String)>[
   ),
 ];
 
+/// Rewrite a Wikimedia thumbnail URL to [width] px when possible.
+String sizedImageUrl(String? url, int width) {
+  if (url == null) return '';
+  return url.replaceFirstMapped(RegExp(r'/(\d+)px-'), (m) => '/${width}px-');
+}
+
+/// Image width for a role at the chosen quality. Reduce-data forces low.
+int imageWidthFor(String quality, String role, {bool reduceData = false}) {
+  final q = reduceData ? 'low' : quality;
+  return switch ((q, role)) {
+    ('low', 'thumb') => 80,
+    ('high', 'thumb') => 320,
+    (_, 'thumb') => 160,
+    ('low', 'hero') => 480,
+    ('high', 'hero') => 1600,
+    (_, 'hero') => 1024,
+    ('low', _) => 320,
+    ('high', _) => 1024,
+    _ => 640,
+  };
+}
+
+/// Theme name for [hour] under auto-theme-by-time.
+String themeForHour(
+  int hour, {
+  required int dayStart,
+  required int nightStart,
+  bool sepiaEvening = false,
+}) {
+  if (hour >= nightStart || hour < dayStart) return 'dark';
+  if (sepiaEvening && hour >= nightStart - 2) return 'sepia';
+  return 'light';
+}
+
+/// Prepend [query] to search history, deduped, capped.
+List<String> addSearchHistory(List<String> history, String query) {
+  final q = query.trim();
+  if (q.isEmpty) return List<String>.of(history);
+  final out = List<String>.of(history)
+    ..removeWhere((e) => e.toLowerCase() == q.toLowerCase())
+    ..insert(0, q);
+  return out.length > 20 ? out.sublist(0, 20) : out;
+}
+
+/// Where the reader left an article.
+class ReadingPosition {
+  const ReadingPosition({
+    required this.title,
+    required this.lang,
+    required this.offset,
+    this.section = '',
+    this.progress = 0,
+    this.updatedAt = 0,
+    this.thumbnail,
+    this.description = '',
+  });
+  final String title;
+  final String lang;
+  final double offset;
+  final String section;
+  final double progress;
+  final int updatedAt;
+  final String? thumbnail;
+  final String description;
+  String get key => '$lang:$title';
+  bool get unfinished => progress > 0.02 && progress < 0.95;
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'lang': lang,
+    'offset': offset,
+    'section': section,
+    'progress': progress,
+    'updatedAt': updatedAt,
+    'thumbnail': thumbnail,
+    'description': description,
+  };
+  factory ReadingPosition.fromJson(Map<String, dynamic> j) => ReadingPosition(
+    title: (j['title'] as String?) ?? '',
+    lang: (j['lang'] as String?) ?? 'en',
+    offset: (j['offset'] as num?)?.toDouble() ?? 0,
+    section: (j['section'] as String?) ?? '',
+    progress: (j['progress'] as num?)?.toDouble() ?? 0,
+    updatedAt: (j['updatedAt'] as num?)?.toInt() ?? 0,
+    thumbnail: j['thumbnail'] as String?,
+    description: (j['description'] as String?) ?? '',
+  );
+}
+
+/// Split article text into speakable sentences.
+List<String> splitSentences(String text) {
+  final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (clean.isEmpty) return const [];
+  return RegExp(r'[^.!?।]+[.!?।]?')
+      .allMatches(clean)
+      .map((m) => m.group(0)!.trim())
+      .where((e) => e.length > 1)
+      .toList();
+}
+
+/// Backup file envelope. Pure so it can be round-trip tested.
+Map<String, dynamic> encodeBackup({
+  required Map<String, dynamic> settings,
+  required List<Article> saved,
+  required List<SavedFolder> folders,
+  required List<String> recent,
+  required Map<String, dynamic> library,
+}) => {
+  'app': 'Wickora',
+  'backupVersion': 1,
+  'exportedAt': DateTime.now().millisecondsSinceEpoch,
+  'settings': settings,
+  'saved': saved.map((a) => a.toJson()).toList(),
+  'folders': folders.map((f) => f.toJson()).toList(),
+  'recent': recent,
+  'library': library,
+};
+
+/// Validate + decode a backup; throws FormatException when invalid.
+Map<String, dynamic> decodeBackup(String text) {
+  final decoded = jsonDecode(text);
+  if (decoded is! Map<String, dynamic> ||
+      decoded['app'] != 'Wickora' ||
+      decoded['settings'] is! Map ||
+      decoded['saved'] is! List) {
+    throw const FormatException('Not a Wickora backup file');
+  }
+  return decoded;
+}
+
+/// Central haptics: one helper, light taps only, never throws.
+class Haptics {
+  static bool enabled = true;
+  static void tap() {
+    if (!enabled) return;
+    try {
+      HapticFeedback.lightImpact();
+    } catch (_) {}
+  }
+}
+
 /// All persisted user settings, one object end to end.
 class ReaderSettings extends ChangeNotifier {
   ReaderSettings({
@@ -679,6 +851,31 @@ class ReaderSettings extends ChangeNotifier {
     this.savedView = 'list',
     this.savedSort = 'recent',
     this.showTabIcons = true,
+    this.autoTheme = false,
+    this.autoDayStart = 7,
+    this.autoNightStart = 19,
+    this.autoSepiaEvening = false,
+    this.imageQuality = 'standard',
+    this.dailyNotif = false,
+    this.dailyNotifHour = 8,
+    this.dailyNotifMinute = 0,
+    this.homeOrder = 'continue,featured,most,onthisday',
+    this.showContinue = true,
+    this.searchHistoryEnabled = true,
+    this.contentsPosition = 'bottom',
+    this.haptics = true,
+    this.articlePrimaryLang = 'en',
+    this.articleSecondaryLang = '',
+    this.ttsSpeed = 1.0,
+    this.expStartTab = 'off',
+    this.expProgressBar = false,
+    this.expFocusMode = false,
+    this.expSwipeArticles = false,
+    this.expAutoHistory = false,
+    this.expCompactHome = false,
+    this.expSerifEverywhere = false,
+    this.expReduceData = false,
+    this.lastTab = 0,
   });
   String theme;
   double textScale;
@@ -701,6 +898,31 @@ class ReaderSettings extends ChangeNotifier {
   String savedView; // list | grid
   String savedSort; // recent | oldest | title
   bool showTabIcons;
+  bool autoTheme;
+  int autoDayStart;
+  int autoNightStart;
+  bool autoSepiaEvening;
+  String imageQuality;
+  bool dailyNotif;
+  int dailyNotifHour;
+  int dailyNotifMinute;
+  String homeOrder;
+  bool showContinue;
+  bool searchHistoryEnabled;
+  String contentsPosition;
+  bool haptics;
+  String articlePrimaryLang;
+  String articleSecondaryLang;
+  double ttsSpeed;
+  String expStartTab;
+  bool expProgressBar;
+  bool expFocusMode;
+  bool expSwipeArticles;
+  bool expAutoHistory;
+  bool expCompactHome;
+  bool expSerifEverywhere;
+  bool expReduceData;
+  int lastTab;
 
   void changed() => notifyListeners();
 
@@ -709,6 +931,19 @@ class ReaderSettings extends ChangeNotifier {
     'relaxed' => 1.72,
     _ => 1.52,
   };
+
+  bool get imagesVisible => showImages && !expReduceData;
+  String img(String? url, String role) => sizedImageUrl(
+    url,
+    imageWidthFor(imageQuality, role, reduceData: expReduceData),
+  );
+  List<String> get homeSections {
+    final parts = homeOrder.split(',').where((e) => e.isNotEmpty).toList();
+    for (final k in ['continue', 'featured', 'most', 'onthisday']) {
+      if (!parts.contains(k)) parts.add(k);
+    }
+    return parts;
+  }
 
   Map<String, dynamic> toJson() => {
     'theme': theme,
@@ -732,6 +967,31 @@ class ReaderSettings extends ChangeNotifier {
     'savedView': savedView,
     'savedSort': savedSort,
     'showTabIcons': showTabIcons,
+    'autoTheme': autoTheme,
+    'autoDayStart': autoDayStart,
+    'autoNightStart': autoNightStart,
+    'autoSepiaEvening': autoSepiaEvening,
+    'imageQuality': imageQuality,
+    'dailyNotif': dailyNotif,
+    'dailyNotifHour': dailyNotifHour,
+    'dailyNotifMinute': dailyNotifMinute,
+    'homeOrder': homeOrder,
+    'showContinue': showContinue,
+    'searchHistoryEnabled': searchHistoryEnabled,
+    'contentsPosition': contentsPosition,
+    'haptics': haptics,
+    'articlePrimaryLang': articlePrimaryLang,
+    'articleSecondaryLang': articleSecondaryLang,
+    'ttsSpeed': ttsSpeed,
+    'expStartTab': expStartTab,
+    'expProgressBar': expProgressBar,
+    'expFocusMode': expFocusMode,
+    'expSwipeArticles': expSwipeArticles,
+    'expAutoHistory': expAutoHistory,
+    'expCompactHome': expCompactHome,
+    'expSerifEverywhere': expSerifEverywhere,
+    'expReduceData': expReduceData,
+    'lastTab': lastTab,
   };
 
   factory ReaderSettings.fromJson(Map<String, dynamic> j) => ReaderSettings(
@@ -756,6 +1016,32 @@ class ReaderSettings extends ChangeNotifier {
     savedView: (j['savedView'] as String?) ?? 'list',
     savedSort: (j['savedSort'] as String?) ?? 'recent',
     showTabIcons: (j['showTabIcons'] as bool?) ?? true,
+    autoTheme: (j['autoTheme'] as bool?) ?? false,
+    autoDayStart: (j['autoDayStart'] as num?)?.toInt() ?? 7,
+    autoNightStart: (j['autoNightStart'] as num?)?.toInt() ?? 19,
+    autoSepiaEvening: (j['autoSepiaEvening'] as bool?) ?? false,
+    imageQuality: (j['imageQuality'] as String?) ?? 'standard',
+    dailyNotif: (j['dailyNotif'] as bool?) ?? false,
+    dailyNotifHour: (j['dailyNotifHour'] as num?)?.toInt() ?? 8,
+    dailyNotifMinute: (j['dailyNotifMinute'] as num?)?.toInt() ?? 0,
+    homeOrder:
+        (j['homeOrder'] as String?) ?? 'continue,featured,most,onthisday',
+    showContinue: (j['showContinue'] as bool?) ?? true,
+    searchHistoryEnabled: (j['searchHistoryEnabled'] as bool?) ?? true,
+    contentsPosition: (j['contentsPosition'] as String?) ?? 'bottom',
+    haptics: (j['haptics'] as bool?) ?? true,
+    articlePrimaryLang: (j['articlePrimaryLang'] as String?) ?? 'en',
+    articleSecondaryLang: (j['articleSecondaryLang'] as String?) ?? '',
+    ttsSpeed: (j['ttsSpeed'] as num?)?.toDouble() ?? 1.0,
+    expStartTab: (j['expStartTab'] as String?) ?? 'off',
+    expProgressBar: (j['expProgressBar'] as bool?) ?? false,
+    expFocusMode: (j['expFocusMode'] as bool?) ?? false,
+    expSwipeArticles: (j['expSwipeArticles'] as bool?) ?? false,
+    expAutoHistory: (j['expAutoHistory'] as bool?) ?? false,
+    expCompactHome: (j['expCompactHome'] as bool?) ?? false,
+    expSerifEverywhere: (j['expSerifEverywhere'] as bool?) ?? false,
+    expReduceData: (j['expReduceData'] as bool?) ?? false,
+    lastTab: (j['lastTab'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -806,7 +1092,7 @@ class Store {
 /// Central Wikipedia API configuration: hosts, headers, timeouts.
 class WikiApiConfig {
   static const userAgent =
-      'Wickora/1.6.0 (Android; contact: abybijo1978@gmail.com)';
+      'Wickora/1.6.9 (Android; contact: abybijo1978@gmail.com)';
   static const connectTimeout = Duration(seconds: 12);
   static const requestTimeout = Duration(seconds: 15);
   static const responseTimeout = Duration(seconds: 25);
@@ -1160,6 +1446,47 @@ class WikiApi {
     );
   }
 
+  /// Short summary for link preview.
+  static Future<Article> summary(String lang, String title) async {
+    final data = await _getJson(
+      _rest(lang, 'page/summary/${_titlePath(title)}'),
+    ) as Map<String, dynamic>;
+    final titles = data['titles'] as Map<String, dynamic>?;
+    return Article(
+      title:
+          (titles?['normalized'] as String?) ??
+          (data['title'] as String?) ??
+          title,
+      lang: lang,
+      description: (data['description'] as String?) ?? '',
+      extract: (data['extract'] as String?) ?? '',
+      thumbnail: (data['thumbnail'] as Map?)?['source'] as String?,
+    );
+  }
+
+  /// Equivalent article title in [targetLang], or null.
+  static Future<String?> langlink(
+    String lang,
+    String title,
+    String targetLang,
+  ) async {
+    final data = await _getJson(
+      _api(lang, {
+        'action': 'query',
+        'prop': 'langlinks',
+        'lllang': targetLang,
+        'lllimit': '1',
+        'redirects': '1',
+        'titles': title,
+      }),
+    ) as Map<String, dynamic>;
+    final pages = ((data['query'] as Map?)?['pages'] as List?) ?? const [];
+    if (pages.isEmpty) return null;
+    final links = ((pages.first as Map)['langlinks'] as List?) ?? const [];
+    if (links.isEmpty) return null;
+    return (links.first as Map)['title'] as String?;
+  }
+
   static Future<String> randomTitle(String lang) async {
     try {
       final data = await _getJson(
@@ -1347,10 +1674,25 @@ class _WickoraAppState extends State<WickoraApp> {
   List<SavedFolder> _folders = [];
   List<String> _recent = [];
   int _tab = 0;
+  Map<String, ReadingPosition> _positions = {};
+  List<String> _searchHistory = [];
+  List<Article> _offline = [];
+  List<String> _history = [];
+  Map<String, String> _articleLangMemory = {};
+  Timer? _themeTimer;
+
+  String get _effectiveTheme => _settings.autoTheme
+      ? themeForHour(
+          DateTime.now().hour,
+          dayStart: _settings.autoDayStart,
+          nightStart: _settings.autoNightStart,
+          sepiaEvening: _settings.autoSepiaEvening,
+        )
+      : _settings.theme;
 
   Palette get pal => Palette.of(
     ReadingTheme.values.firstWhere(
-      (t) => t.name == _settings.theme,
+      (t) => t.name == _effectiveTheme,
       orElse: () => ReadingTheme.light,
     ),
   );
@@ -1368,6 +1710,12 @@ class _WickoraAppState extends State<WickoraApp> {
     _boot();
   }
 
+  @override
+  void dispose() {
+    _themeTimer?.cancel();
+    super.dispose();
+  }
+
   Future<void> _boot() async {
     try {
       await _bootInner();
@@ -1381,6 +1729,7 @@ class _WickoraAppState extends State<WickoraApp> {
     final settings = await store.readJson('settings.json');
     final saved = await store.readJson('saved.json');
     final recent = await store.readJson('recent.json');
+    final library = await store.readJson('library.json');
     if (!mounted) return;
     setState(() {
       _store = store;
@@ -1401,6 +1750,19 @@ class _WickoraAppState extends State<WickoraApp> {
         widget.debugInitialRecent ??
             ((recent['titles'] as List?) ?? const []).cast<String>(),
       );
+      _loadLibrary(library);
+      Haptics.enabled = _settings.haptics;
+      if (_settings.autoTheme) {
+        _themeTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+          if (mounted) setState(() {});
+        });
+      }
+      _tab = switch (_settings.expStartTab) {
+        'search' => 1,
+        'saved' => 2,
+        'last' => _settings.lastTab.clamp(0, 3),
+        _ => 0,
+      };
       _booted = true;
     });
     if (_settings.openLastArticle && _recent.isNotEmpty) {
@@ -1410,8 +1772,146 @@ class _WickoraAppState extends State<WickoraApp> {
     }
   }
 
+  void _loadLibrary(Map<String, dynamic> library) {
+    _positions = {
+      for (final e in ((library['positions'] as List?) ?? const []))
+        ReadingPosition.fromJson(e as Map<String, dynamic>)
+            .key: ReadingPosition.fromJson(
+          e,
+        ),
+    };
+    _searchHistory = List<String>.of(
+      ((library['searchHistory'] as List?) ?? const []).cast<String>(),
+    );
+    _offline = List<Article>.of(
+      ((library['offline'] as List?) ?? const []).map(
+        (e) => Article.fromJson(e as Map<String, dynamic>),
+      ),
+    );
+    _history = List<String>.of(
+      ((library['history'] as List?) ?? const []).cast<String>(),
+    );
+    _articleLangMemory = Map<String, String>.from(
+      (library['articleLang'] as Map?)?.cast<String, String>() ?? const {},
+    );
+  }
+
+  Map<String, dynamic> _libraryJson() => {
+    'positions': _positions.values.map((e) => e.toJson()).toList(),
+    'searchHistory': _searchHistory,
+    'offline': _offline.map((a) => a.toJson()).toList(),
+    'history': _history,
+    'articleLang': _articleLangMemory,
+  };
+
+  Future<void> _persistLibrary() =>
+      _store?.writeJson('library.json', _libraryJson()) ?? Future.value();
+
+  void _savePosition(ReadingPosition pos) {
+    _positions[pos.key] = pos;
+    if (_positions.length > 60) {
+      final sorted = _positions.values.toList()
+        ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      _positions = {for (final e in sorted.take(60)) e.key: e};
+    }
+    _persistLibrary();
+  }
+
+  bool isOffline(Article a) => _offline.any((o) => o.key == a.key);
+
+  bool toggleOffline(Article a) {
+    final was = isOffline(a);
+    setState(() {
+      if (was) {
+        _offline.removeWhere((o) => o.key == a.key);
+      } else {
+        final bytes = utf8.encode(jsonEncode(a.toJson())).length;
+        _offline.insert(
+          0,
+          a.copyWith(
+            offlineAt: DateTime.now().millisecondsSinceEpoch,
+            offlineBytes: bytes,
+          ),
+        );
+      }
+    });
+    _persistLibrary();
+    return !was;
+  }
+
+  void deleteOffline(Article a) {
+    setState(() => _offline.removeWhere((o) => o.key == a.key));
+    _persistLibrary();
+  }
+
+  void _recordSearch(String q) {
+    if (!_settings.searchHistoryEnabled) return;
+    setState(() => _searchHistory = addSearchHistory(_searchHistory, q));
+    _persistLibrary();
+  }
+
+  String exportBackupText() => const JsonEncoder.withIndent('  ').convert(
+    encodeBackup(
+      settings: _settings.toJson(),
+      saved: _saved,
+      folders: _folders,
+      recent: _recent,
+      library: _libraryJson(),
+    ),
+  );
+
+  void importBackup(Map<String, dynamic> data) {
+    setState(() {
+      _settings = ReaderSettings.fromJson(
+        (data['settings'] as Map).cast<String, dynamic>(),
+      );
+      _saved = List<Article>.of(
+        ((data['saved'] as List?) ?? const []).map(
+          (e) => Article.fromJson(e as Map<String, dynamic>),
+        ),
+      );
+      _folders = List<SavedFolder>.of(
+        ((data['folders'] as List?) ?? const []).map(
+          (e) => SavedFolder.fromJson(e as Map<String, dynamic>),
+        ),
+      );
+      _recent = List<String>.of(
+        ((data['recent'] as List?) ?? const []).cast<String>(),
+      );
+      _loadLibrary(
+        ((data['library'] as Map?) ?? const {}).cast<String, dynamic>(),
+      );
+      Haptics.enabled = _settings.haptics;
+    });
+    _store?.writeJson('settings.json', _settings.toJson());
+    _persistSaved();
+    _persistLibrary();
+    _store?.writeJson('recent.json', {'titles': _recent});
+    if (_settings.dailyNotif) {
+      _channel
+          .invokeMethod('scheduleDailyNotification', {
+            'hour': _settings.dailyNotifHour,
+            'minute': _settings.dailyNotifMinute,
+            'title': 'Today on Wikipedia',
+            'body': "Open Wickora for today's featured article.",
+          })
+          .catchError((_) => null);
+    } else {
+      _channel.invokeMethod('cancelDailyNotification').catchError((_) => null);
+    }
+  }
+
   void _updateSettings(void Function(ReaderSettings) change) {
     setState(() => change(_settings));
+    Haptics.enabled = _settings.haptics;
+    if (_settings.autoTheme && _themeTimer == null) {
+      _themeTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!_settings.autoTheme) {
+      _themeTimer?.cancel();
+      _themeTimer = null;
+    }
     _settings.changed();
     _store?.writeJson('settings.json', _settings.toJson());
   }
@@ -1442,10 +1942,12 @@ class _WickoraAppState extends State<WickoraApp> {
       }
     });
     _persistSaved();
+    Haptics.tap();
     return !was;
   }
 
   void addToFolder(Article a, String folderId) {
+    Haptics.tap();
     setState(() {
       _saved.removeWhere((s) => s.key == a.key);
       _saved.insert(
@@ -1502,26 +2004,63 @@ class _WickoraAppState extends State<WickoraApp> {
     }
   }
 
-  void openArticle(String title, {String? lang, Article? offline}) {
-    _navigatorKey.currentState?.push(
-      MaterialPageRoute(
-        builder: (_) => ArticlePage(
-          title: title,
-          lang: lang ?? _settings.lang,
-          offline: offline,
-          pal: pal,
-          settings: _settings,
-          isSaved: isSaved,
-          onToggleSaved: toggleSaved,
-          folders: _folders,
-          onAddToFolder: addToFolder,
-          onCreateFolder: createFolder,
-          onOpen: openArticle,
-          onSettings: _updateSettings,
-        ),
+  void openArticle(
+    String title, {
+    String? lang,
+    Article? offline,
+    List<String>? swipeTitles,
+    bool replace = false,
+  }) {
+    if (offline == null && lang == null) {
+      final remembered =
+          _articleLangMemory['${_settings.articlePrimaryLang}:$title'];
+      if (remembered != null && remembered.contains(':')) {
+        final split = remembered.indexOf(':');
+        lang = remembered.substring(0, split);
+        title = remembered.substring(split + 1);
+      }
+    }
+    final route = MaterialPageRoute(
+      builder: (_) => ArticlePage(
+        title: title,
+        lang: lang ?? _settings.lang,
+        offline: offline,
+        pal: pal,
+        settings: _settings,
+        isSaved: isSaved,
+        onToggleSaved: toggleSaved,
+        folders: _folders,
+        onAddToFolder: addToFolder,
+        onCreateFolder: createFolder,
+        onOpen: openArticle,
+        onSettings: _updateSettings,
+        initialPosition: _positions['${lang ?? _settings.lang}:$title'],
+        onPosition: _savePosition,
+        isOffline: isOffline,
+        onToggleOffline: toggleOffline,
+        swipeTitles: swipeTitles,
+        articleLangMemory: _articleLangMemory,
+        onArticleLang: (key, value) {
+          _articleLangMemory[key] = value;
+          _persistLibrary();
+        },
       ),
     );
+    if (replace) {
+      _navigatorKey.currentState?.pushReplacement(route);
+    } else {
+      _navigatorKey.currentState?.push(route);
+    }
     _noteRecent(title);
+    if (_settings.expAutoHistory) {
+      setState(() {
+        _history = List<String>.of(_history)
+          ..remove(title)
+          ..insert(0, title);
+        if (_history.length > 100) _history = _history.sublist(0, 100);
+      });
+      _persistLibrary();
+    }
   }
 
   Future<void> _confirmLeave() async {
@@ -1565,12 +2104,15 @@ class _WickoraAppState extends State<WickoraApp> {
         scaffoldBackgroundColor: p.bg,
         colorScheme: ColorScheme.fromSeed(
           seedColor: p.ink,
-          brightness: _settings.theme == 'dark'
+          brightness: _effectiveTheme == 'dark'
               ? Brightness.dark
               : Brightness.light,
           surface: p.bg,
         ),
-        fontFamilyFallback: _sansFallback,
+        fontFamily: _settings.expSerifEverywhere ? _serif : null,
+        fontFamilyFallback: _settings.expSerifEverywhere
+            ? _serifFallback
+            : _sansFallback,
         splashColor: p.highlight,
         highlightColor: p.highlight,
         focusColor: p.highlight,
@@ -1595,6 +2137,7 @@ class _WickoraAppState extends State<WickoraApp> {
           : !_settings.onboardingDone
           ? OnboardingPage(
               pal: p,
+              reduceAnimations: _settings.reduceAnimations,
               onDone: () => _updateSettings((s) => s.onboardingDone = true),
             )
           : PopScope(
@@ -1634,6 +2177,7 @@ class _WickoraAppState extends State<WickoraApp> {
                                     pal: p,
                                     lang: _settings.lang,
                                     recent: _recent,
+                                    positions: _positions.values.toList(),
                                     onOpen: openArticle,
                                     settings: _settings,
                                   ),
@@ -1642,6 +2186,12 @@ class _WickoraAppState extends State<WickoraApp> {
                                     lang: _settings.lang,
                                     settings: _settings,
                                     onOpen: openArticle,
+                                    searchHistory: _searchHistory,
+                                    onRecordSearch: _recordSearch,
+                                    onClearSearchHistory: () {
+                                      setState(() => _searchHistory = []);
+                                      _persistLibrary();
+                                    },
                                   ),
                                   SavedPage(
                                     pal: p,
@@ -1649,7 +2199,9 @@ class _WickoraAppState extends State<WickoraApp> {
                                     folders: _folders,
                                     settings: _settings,
                                     onSettings: _updateSettings,
-                                    onOpen: (a) => openArticle(
+                                    onOpen: (a) =>
+                                        openArticle(a.title, lang: a.lang),
+                                    onOpenOffline: (a) => openArticle(
                                       a.title,
                                       lang: a.lang,
                                       offline: a,
@@ -1658,6 +2210,9 @@ class _WickoraAppState extends State<WickoraApp> {
                                     onCreateFolder: createFolder,
                                     onRenameFolder: renameFolder,
                                     onDeleteFolder: deleteFolder,
+                                    offline: _offline,
+                                    onDeleteOffline: deleteOffline,
+                                    history: _history,
                                   ),
                                   SettingsPage(
                                     pal: p,
@@ -1670,6 +2225,8 @@ class _WickoraAppState extends State<WickoraApp> {
                                         'titles': <String>[],
                                       });
                                     },
+                                    onExportBackup: exportBackupText,
+                                    onImportBackup: importBackup,
                                   ),
                                 ][i],
                               ),
@@ -1683,7 +2240,11 @@ class _WickoraAppState extends State<WickoraApp> {
                   pal: p,
                   index: _tab,
                   showIcons: _settings.showTabIcons,
-                  onTap: (i) => setState(() => _tab = i),
+                  onTap: (i) {
+                    Haptics.tap();
+                    setState(() => _tab = i);
+                    _updateSettings((st) => st.lastTab = i);
+                  },
                 ),
               ),
             ),
@@ -1856,14 +2417,16 @@ class HomePage extends StatefulWidget {
     required this.pal,
     required this.lang,
     required this.recent,
+    required this.positions,
     required this.onOpen,
     required this.settings,
   });
   final Palette pal;
   final String lang;
   final List<String> recent;
+  final List<ReadingPosition> positions;
   final ReaderSettings settings;
-  final ValueChanged<String> onOpen;
+  final OpenArticle onOpen;
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -1978,6 +2541,184 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  List<Widget> _homeSection(String key, Palette pal) {
+    final st = widget.settings;
+    switch (key) {
+      case 'continue':
+        final items = widget.positions.where((e) => e.unfinished).toList()
+          ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        if (!st.showContinue || items.isEmpty) return const [];
+        return [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 30, 24, 6),
+            child: Text(
+              'CONTINUE READING',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.4,
+                color: pal.muted,
+              ),
+            ),
+          ),
+          for (final e in items.take(5))
+            _ArticleRow(
+              pal: pal,
+              title: e.title,
+              note: e.section.isEmpty
+                  ? '${(e.progress * 100).round()}% read'
+                  : '${e.section} · ${(e.progress * 100).round()}% read',
+              thumbnail: st.imagesVisible && e.thumbnail != null
+                  ? st.img(e.thumbnail, 'thumb')
+                  : null,
+              compact: st.expCompactHome,
+              onTap: () => widget.onOpen(e.title, lang: e.lang),
+            ),
+        ];
+      case 'featured':
+        return [
+          if (widget.settings.showFeatured && _featured != null) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 30, 24, 12),
+              child: Text(
+                'FEATURED ARTICLE',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.4,
+                  color: pal.muted,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Material(
+                color: pal.highlight,
+                borderRadius: BorderRadius.circular(24),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => widget.onOpen(_featured!.title),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (widget.settings.imagesVisible &&
+                          _featured!.thumbnail != null)
+                        Image.network(
+                          widget.settings.img(_featured!.thumbnail, 'hero'),
+                          height: 190,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.all(22),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _featured!.title,
+                              style: TextStyle(
+                                fontFamily: _serif,
+                                fontFamilyFallback: _serifFallback,
+                                fontSize: 34,
+                                fontWeight: FontWeight.w700,
+                                color: pal.ink,
+                              ),
+                            ),
+                            if (_featured!.description.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                _featured!.description,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: pal.muted,
+                                ),
+                              ),
+                            ],
+                            if (_featured!.extract.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Text(
+                                _featured!.extract,
+                                maxLines: 4,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  height: 1.45,
+                                  color: pal.ink,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 18),
+                            _wordButton(
+                              pal,
+                              'Read article',
+                              () => widget.onOpen(_featured!.title),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ];
+      case 'most':
+        return [
+          if (widget.settings.showMostRead && _most.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
+              child: Text(
+                'MOST READ TODAY',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.4,
+                  color: pal.muted,
+                ),
+              ),
+            ),
+            for (final a in _most)
+              _ArticleRow(
+                pal: pal,
+                title: a.title,
+                note: a.description,
+                thumbnail: widget.settings.showImages ? a.thumbnail : null,
+                onTap: () => widget.onOpen(a.title),
+              ),
+          ],
+        ];
+      case 'onthisday':
+        return [
+          if (widget.settings.showOnThisDay && _onThisDay.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
+              child: Text(
+                'ON THIS DAY',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.4,
+                  color: pal.muted,
+                ),
+              ),
+            ),
+            for (final a in _onThisDay)
+              _ArticleRow(
+                pal: pal,
+                title: a.title,
+                note: a.description,
+                thumbnail: widget.settings.showImages ? a.thumbnail : null,
+                onTap: () => widget.onOpen(a.title),
+              ),
+          ],
+        ];
+      default:
+        return const [];
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final pal = widget.pal;
@@ -2051,9 +2792,15 @@ class _HomePageState extends State<HomePage> {
               pal: pal,
               title: hit.title,
               note: hit.snippet,
-              thumbnail: widget.settings.showImages ? hit.thumbnail : null,
-              placeholder: widget.settings.showImages,
-              onTap: () => widget.onOpen(hit.title),
+              thumbnail: widget.settings.imagesVisible
+                  ? widget.settings.img(hit.thumbnail, 'thumb')
+                  : null,
+              placeholder: widget.settings.imagesVisible,
+              compact: widget.settings.expCompactHome,
+              onTap: () => widget.onOpen(
+                hit.title,
+                swipeTitles: _hits.map((e) => e.title).toList(),
+              ),
             ),
           const SizedBox(height: 12),
         ],
@@ -2075,136 +2822,8 @@ class _HomePageState extends State<HomePage> {
             ),
           )
         else ...[
-          if (widget.settings.showFeatured && _featured != null) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 30, 24, 12),
-              child: Text(
-                'FEATURED ARTICLE',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.4,
-                  color: pal.muted,
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Material(
-                color: pal.highlight,
-                borderRadius: BorderRadius.circular(24),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: () => widget.onOpen(_featured!.title),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (widget.settings.showImages &&
-                          _featured!.thumbnail != null)
-                        Image.network(
-                          _featured!.thumbnail!,
-                          height: 190,
-                          width: double.infinity,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.all(22),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              _featured!.title,
-                              style: TextStyle(
-                                fontFamily: _serif,
-                                fontFamilyFallback: _serifFallback,
-                                fontSize: 34,
-                                fontWeight: FontWeight.w700,
-                                color: pal.ink,
-                              ),
-                            ),
-                            if (_featured!.description.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                _featured!.description,
-                                style: TextStyle(
-                                  fontSize: 15,
-                                  color: pal.muted,
-                                ),
-                              ),
-                            ],
-                            if (_featured!.extract.isNotEmpty) ...[
-                              const SizedBox(height: 12),
-                              Text(
-                                _featured!.extract,
-                                maxLines: 4,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  height: 1.45,
-                                  color: pal.ink,
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 18),
-                            _wordButton(
-                              pal,
-                              'Read article',
-                              () => widget.onOpen(_featured!.title),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-          if (widget.settings.showMostRead && _most.isNotEmpty) ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
-              child: Text(
-                'MOST READ TODAY',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.4,
-                  color: pal.muted,
-                ),
-              ),
-            ),
-            for (final a in _most)
-              _ArticleRow(
-                pal: pal,
-                title: a.title,
-                note: a.description,
-                thumbnail: widget.settings.showImages ? a.thumbnail : null,
-                onTap: () => widget.onOpen(a.title),
-              ),
-          ],
-        ],
-        if (widget.settings.showOnThisDay && _onThisDay.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 34, 24, 6),
-            child: Text(
-              'ON THIS DAY',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 1.4,
-                color: pal.muted,
-              ),
-            ),
-          ),
-          for (final a in _onThisDay)
-            _ArticleRow(
-              pal: pal,
-              title: a.title,
-              note: a.description,
-              thumbnail: widget.settings.showImages ? a.thumbnail : null,
-              onTap: () => widget.onOpen(a.title),
-            ),
+          for (final key in widget.settings.homeSections)
+            ..._homeSection(key, pal),
         ],
         if (widget.recent.isNotEmpty) ...[
           Padding(
@@ -2246,6 +2865,7 @@ class _ArticleRow extends StatelessWidget {
     required this.note,
     this.thumbnail,
     this.placeholder = false,
+    this.compact = false,
     required this.onTap,
   });
   final Palette pal;
@@ -2256,6 +2876,7 @@ class _ArticleRow extends StatelessWidget {
   /// Keep a calm placeholder tile when there is no thumbnail, so
   /// search rows stay aligned.
   final bool placeholder;
+  final bool compact;
   final VoidCallback onTap;
 
   @override
@@ -2267,8 +2888,13 @@ class _ArticleRow extends StatelessWidget {
         splashColor: pal.highlight,
         highlightColor: pal.highlight,
         child: Container(
-          constraints: const BoxConstraints(minHeight: 64),
-          padding: const EdgeInsets.fromLTRB(24, 14, 24, 14),
+          constraints: BoxConstraints(minHeight: compact ? 48 : 64),
+          padding: EdgeInsets.fromLTRB(
+            24,
+            compact ? 8 : 14,
+            24,
+            compact ? 8 : 14,
+          ),
           child: Row(
             children: [
               if (thumbnail != null || placeholder) ...[
@@ -2277,8 +2903,8 @@ class _ArticleRow extends StatelessWidget {
                   child: thumbnail != null
                       ? Image.network(
                           thumbnail!,
-                          width: 56,
-                          height: 56,
+                          width: compact ? 40 : 56,
+                          height: compact ? 40 : 56,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) => _placeholderTile(),
                         )
@@ -2295,7 +2921,7 @@ class _ArticleRow extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: _serif,
                         fontFamilyFallback: _serifFallback,
-                        fontSize: 21,
+                        fontSize: compact ? 18 : 21,
                         fontWeight: FontWeight.w700,
                         color: pal.ink,
                       ),
@@ -2325,8 +2951,8 @@ class _ArticleRow extends StatelessWidget {
 
   Widget _placeholderTile() {
     return Container(
-      width: 56,
-      height: 56,
+      width: compact ? 40 : 56,
+      height: compact ? 40 : 56,
       color: pal.greyPill,
       alignment: Alignment.center,
       child: Icon(Icons.article_outlined, size: 24, color: pal.muted),
@@ -2343,11 +2969,17 @@ class SearchPage extends StatefulWidget {
     required this.lang,
     required this.settings,
     required this.onOpen,
+    required this.searchHistory,
+    required this.onRecordSearch,
+    required this.onClearSearchHistory,
   });
   final Palette pal;
   final String lang;
   final ReaderSettings settings;
-  final ValueChanged<String> onOpen;
+  final OpenArticle onOpen;
+  final List<String> searchHistory;
+  final ValueChanged<String> onRecordSearch;
+  final VoidCallback onClearSearchHistory;
   @override
   State<SearchPage> createState() => _SearchPageState();
 }
@@ -2395,8 +3027,9 @@ class _SearchPageState extends State<SearchPage> {
     _debounce = Timer(const Duration(milliseconds: 350), () => _run(q));
   }
 
-  Future<void> _run(String q) async {
+  Future<void> _run(String q, {bool record = false}) async {
     if (q.trim().isEmpty) return;
+    if (record) widget.onRecordSearch(q.trim());
     setState(() {
       _loading = true;
       _error = null;
@@ -2461,7 +3094,7 @@ class _SearchPageState extends State<SearchPage> {
                     autofocus: false,
                     textInputAction: TextInputAction.search,
                     onChanged: _onChanged,
-                    onSubmitted: _run,
+                    onSubmitted: (q) => _run(q, record: true),
                     style: TextStyle(fontSize: 17, color: pal.ink),
                     decoration: InputDecoration(
                       border: InputBorder.none,
@@ -2476,7 +3109,11 @@ class _SearchPageState extends State<SearchPage> {
                     _controller.clear();
                     _onChanged('');
                   }, filled: false),
-                _wordButton(pal, 'Search', () => _run(_controller.text)),
+                _wordButton(
+                  pal,
+                  'Search',
+                  () => _run(_controller.text, record: true),
+                ),
               ],
             ),
           ),
@@ -2510,9 +3147,15 @@ class _SearchPageState extends State<SearchPage> {
         pal: pal,
         title: _hits[i].title,
         note: _hits[i].snippet,
-        thumbnail: widget.settings.showImages ? _hits[i].thumbnail : null,
-        placeholder: widget.settings.showImages,
-        onTap: () => widget.onOpen(_hits[i].title),
+        thumbnail: widget.settings.imagesVisible
+            ? widget.settings.img(_hits[i].thumbnail, 'thumb')
+            : null,
+        placeholder: widget.settings.imagesVisible,
+        compact: widget.settings.expCompactHome,
+        onTap: () => widget.onOpen(
+          _hits[i].title,
+          swipeTitles: _hits.map((e) => e.title).toList(),
+        ),
       ),
     );
   }
@@ -2521,6 +3164,44 @@ class _SearchPageState extends State<SearchPage> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(24, 18, 24, 32),
       children: [
+        if (widget.settings.searchHistoryEnabled &&
+            widget.searchHistory.isNotEmpty) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'RECENT SEARCHES',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.4,
+                    color: pal.muted,
+                  ),
+                ),
+              ),
+              _wordButton(
+                pal,
+                'Clear history',
+                widget.onClearSearchHistory,
+                filled: false,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final q in widget.searchHistory)
+                _wordButton(pal, q, () {
+                  _controller.text = q;
+                  _onChanged(q);
+                  _run(q, record: true);
+                }, filled: false),
+            ],
+          ),
+          const SizedBox(height: 28),
+        ],
         Text(
           'BROWSE CATEGORIES',
           style: TextStyle(
@@ -2609,7 +3290,7 @@ class CategoryPage extends StatefulWidget {
   final String lang;
   final String category;
   final ReaderSettings settings;
-  final ValueChanged<String> onOpen;
+  final OpenArticle onOpen;
   @override
   State<CategoryPage> createState() => _CategoryPageState();
 }
@@ -2707,11 +3388,15 @@ class _CategoryPageState extends State<CategoryPage> {
                     pal: pal,
                     title: _hits[i].title,
                     note: _hits[i].snippet,
-                    thumbnail: widget.settings.showImages
-                        ? _hits[i].thumbnail
+                    thumbnail: widget.settings.imagesVisible
+                        ? widget.settings.img(_hits[i].thumbnail, 'thumb')
                         : null,
-                    placeholder: widget.settings.showImages,
-                    onTap: () => widget.onOpen(_hits[i].title),
+                    placeholder: widget.settings.imagesVisible,
+                    compact: widget.settings.expCompactHome,
+                    onTap: () => widget.onOpen(
+                      _hits[i].title,
+                      swipeTitles: _hits.map((e) => e.title).toList(),
+                    ),
                   ),
                 ),
               ),
@@ -2737,6 +3422,10 @@ class SavedPage extends StatefulWidget {
     required this.onCreateFolder,
     required this.onRenameFolder,
     required this.onDeleteFolder,
+    required this.offline,
+    required this.onOpenOffline,
+    required this.onDeleteOffline,
+    required this.history,
   });
   final Palette pal;
   final List<Article> saved;
@@ -2748,12 +3437,17 @@ class SavedPage extends StatefulWidget {
   final String Function(String) onCreateFolder;
   final void Function(String, String) onRenameFolder;
   final ValueChanged<String> onDeleteFolder;
+  final List<Article> offline;
+  final ValueChanged<Article> onOpenOffline;
+  final ValueChanged<Article> onDeleteOffline;
+  final List<String> history;
   @override
   State<SavedPage> createState() => _SavedPageState();
 }
 
 class _SavedPageState extends State<SavedPage> {
   String? _openFolderId; // null = root view
+  int _savedTab = 0; // 0 Saved, 1 Offline
 
   Palette get pal => widget.pal;
 
@@ -2884,6 +3578,80 @@ class _SavedPageState extends State<SavedPage> {
     );
   }
 
+  List<Widget> _offlineSection() {
+    if (widget.offline.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
+          child: Text(
+            'Nothing downloaded yet. Open an article and use '
+            'Save offline in the top bar or article options.',
+            style: TextStyle(fontSize: 16, height: 1.45, color: pal.muted),
+          ),
+        ),
+      ];
+    }
+    String size(int? bytes) {
+      if (bytes == null) return '';
+      if (bytes < 1024) return '$bytes B';
+      if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+
+    return [
+      for (final a in widget.offline)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
+          child: Row(
+            children: [
+              Icon(Icons.offline_pin_outlined, size: 24, color: pal.ink),
+              const SizedBox(width: 14),
+              Expanded(
+                child: InkWell(
+                  onTap: () => widget.onOpenOffline(a),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        a.title,
+                        style: TextStyle(
+                          fontFamily: _serif,
+                          fontFamilyFallback: _serifFallback,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w700,
+                          color: pal.ink,
+                        ),
+                      ),
+                      Text(
+                        '${languageName(a.lang)} · ${size(a.offlineBytes)}',
+                        style: TextStyle(fontSize: 14, color: pal.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              InkWell(
+                onTap: () => widget.onDeleteOffline(a),
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Text(
+                    'Delete',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: pal.ink,
+                      decoration: TextDecoration.underline,
+                      decorationColor: pal.muted,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     final grid = widget.settings.savedView == 'grid';
@@ -2891,57 +3659,85 @@ class _SavedPageState extends State<SavedPage> {
     final openFolder = _openFolderId == null
         ? null
         : widget.folders.where((f) => f.id == _openFolderId).firstOrNull;
-    final articles = sortSaved(
-      widget.saved.where((a) => a.folderId == _openFolderId).toList(),
-      sort,
-    );
+    final articles = _savedTab == 1
+        ? <Article>[]
+        : sortSaved(
+            widget.saved.where((a) => a.folderId == _openFolderId).toList(),
+            sort,
+          );
     return Stack(
       children: [
         ListView(
           children: [
             _pageHeader(
               pal,
-              openFolder?.name ?? 'Saved',
-              openFolder == null
-                  ? 'Kept on this phone. Read offline.'
+              _savedTab == 1 ? 'Offline' : (openFolder?.name ?? 'Saved'),
+              _savedTab == 1
+                  ? 'Downloaded to this phone. No network needed.'
+                  : openFolder == null
+                  ? 'Kept on this phone, organised your way.'
                   : 'Folder inside Saved.',
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-              child: Wrap(
-                spacing: 10,
-                runSpacing: 10,
+              child: Row(
                 children: [
-                  if (openFolder != null)
-                    _wordButton(
-                      pal,
-                      'Back to Saved',
-                      () => setState(() => _openFolderId = null),
-                      filled: false,
-                    ),
                   _wordButton(
                     pal,
-                    grid ? 'List view' : 'Grid view',
-                    () => widget.onSettings(
-                      (s) => s.savedView = grid ? 'list' : 'grid',
-                    ),
-                    filled: false,
+                    'Saved',
+                    () => setState(() => _savedTab = 0),
+                    filled: _savedTab == 0,
                   ),
-                  for (final (value, label) in const [
-                    ('recent', 'Recent'),
-                    ('title', 'Title A–Z'),
-                    ('oldest', 'Oldest'),
-                  ])
-                    _wordButton(
-                      pal,
-                      label,
-                      () => widget.onSettings((s) => s.savedSort = value),
-                      filled: sort == value,
-                    ),
+                  const SizedBox(width: 10),
+                  _wordButton(
+                    pal,
+                    'Offline',
+                    () => setState(() => _savedTab = 1),
+                    filled: _savedTab == 1,
+                  ),
                 ],
               ),
             ),
-            if (openFolder == null && widget.folders.isNotEmpty) ...[
+            if (_savedTab == 1) ..._offlineSection(),
+            if (_savedTab == 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    if (openFolder != null)
+                      _wordButton(
+                        pal,
+                        'Back to Saved',
+                        () => setState(() => _openFolderId = null),
+                        filled: false,
+                      ),
+                    _wordButton(
+                      pal,
+                      grid ? 'List view' : 'Grid view',
+                      () => widget.onSettings(
+                        (s) => s.savedView = grid ? 'list' : 'grid',
+                      ),
+                      filled: false,
+                    ),
+                    for (final (value, label) in const [
+                      ('recent', 'Recent'),
+                      ('title', 'Title A–Z'),
+                      ('oldest', 'Oldest'),
+                    ])
+                      _wordButton(
+                        pal,
+                        label,
+                        () => widget.onSettings((s) => s.savedSort = value),
+                        filled: sort == value,
+                      ),
+                  ],
+                ),
+              ),
+            if (_savedTab == 0 &&
+                openFolder == null &&
+                widget.folders.isNotEmpty) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 30, 24, 6),
                 child: Text(
@@ -3068,7 +3864,7 @@ class _SavedPageState extends State<SavedPage> {
                   ),
                 ),
               ),
-            if (articles.isEmpty)
+            if (_savedTab == 0 && articles.isEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 40, 24, 0),
                 child: Text(
@@ -3100,49 +3896,76 @@ class _SavedPageState extends State<SavedPage> {
               )
             else
               for (final a in articles) _articleTile(a, grid: false),
+            if (_savedTab == 0 &&
+                widget.settings.expAutoHistory &&
+                widget.history.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 34, 24, 2),
+                child: Text(
+                  'HISTORY',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 1.4,
+                    color: pal.muted,
+                  ),
+                ),
+              ),
+              for (final t in widget.history.take(20))
+                _ArticleRow(
+                  pal: pal,
+                  title: t,
+                  note: '',
+                  compact: widget.settings.expCompactHome,
+                  onTap: () => widget.onOpen(
+                    Article(title: t, lang: widget.settings.lang),
+                  ),
+                ),
+            ],
             const SizedBox(height: 110),
           ],
         ),
-        Positioned(
-          right: 20,
-          bottom: 18,
-          child: Material(
-            color: pal.pill,
-            elevation: 5,
-            shadowColor: Colors.black.withValues(alpha: 0.28),
-            borderRadius: BorderRadius.circular(999),
-            child: InkWell(
+        if (_savedTab == 0)
+          Positioned(
+            right: 20,
+            bottom: 18,
+            child: Material(
+              color: pal.pill,
+              elevation: 5,
+              shadowColor: Colors.black.withValues(alpha: 0.28),
               borderRadius: BorderRadius.circular(999),
-              onTap: () async {
-                final name = await _folderNameDialog('New folder');
-                if (name != null && name.isNotEmpty) {
-                  widget.onCreateFolder(name);
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 15,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.add, size: 21, color: pal.onPill),
-                    const SizedBox(width: 8),
-                    Text(
-                      'New folder',
-                      style: TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: pal.onPill,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () async {
+                  final name = await _folderNameDialog('New folder');
+                  if (name != null && name.isNotEmpty) {
+                    widget.onCreateFolder(name);
+                  }
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 15,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.add, size: 21, color: pal.onPill),
+                      const SizedBox(width: 8),
+                      Text(
+                        'New folder',
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                          color: pal.onPill,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
       ],
     );
   }
@@ -3158,6 +3981,8 @@ class SettingsPage extends StatefulWidget {
     required this.settings,
     required this.onSettings,
     required this.onClearHistory,
+    required this.onExportBackup,
+    required this.onImportBackup,
   });
   final Palette pal;
 
@@ -3167,6 +3992,8 @@ class SettingsPage extends StatefulWidget {
   final ReaderSettings settings;
   final void Function(void Function(ReaderSettings)) onSettings;
   final VoidCallback onClearHistory;
+  final String Function() onExportBackup;
+  final void Function(Map<String, dynamic>) onImportBackup;
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
@@ -3282,6 +4109,170 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
     }
+  }
+
+  Future<void> _applyDailyNotification() async {
+    if (!s.dailyNotif) {
+      try {
+        await _channel.invokeMethod('cancelDailyNotification');
+      } catch (_) {}
+      return;
+    }
+    String? permission;
+    try {
+      permission = await _channel.invokeMethod<String>(
+        'requestNotificationPermission',
+      );
+    } catch (_) {}
+    if (permission == 'denied') {
+      widget.onSettings((st) => st.dailyNotif = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Notifications are off for Wickora. Allow them in '
+              'app settings to use the daily article.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    var title = 'Today on Wikipedia';
+    var body = 'Open Wickora for today\'s featured article.';
+    try {
+      final (featured, _, _) = await WikiApi.feed(s.lang);
+      if (featured != null) {
+        title = featured.title;
+        body = featured.description.isEmpty
+            ? 'Today\'s featured article on Wikipedia.'
+            : featured.description;
+      }
+    } catch (_) {}
+    try {
+      await _channel.invokeMethod('scheduleDailyNotification', {
+        'hour': s.dailyNotifHour,
+        'minute': s.dailyNotifMinute,
+        'title': title,
+        'body': body,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _exportBackup() async {
+    try {
+      final name = await _channel.invokeMethod<String>('exportTextFile', {
+        'fileName': 'wickora-backup.json',
+        'content': widget.onExportBackup(),
+      });
+      if (mounted && name != null) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Backup saved: $name')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not save the backup.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _importBackup() async {
+    String? text;
+    try {
+      text = await _channel.invokeMethod<String>('importTextFile');
+    } catch (_) {}
+    if (text == null || text.isEmpty || !mounted) return;
+    Map<String, dynamic> data;
+    try {
+      data = decodeBackup(text);
+    } catch (_) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('That file is not a Wickora backup.')),
+      );
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: pal.bg,
+        title: Text(
+          'Restore this backup?',
+          style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+        ),
+        content: Text(
+          'Saved articles, folders, settings and history on this '
+          'phone will be replaced by the backup.',
+          style: TextStyle(color: pal.ink, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Cancel', style: TextStyle(color: pal.muted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(
+              'Restore',
+              style: TextStyle(color: pal.ink, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirm == true) {
+      widget.onImportBackup(data);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Backup restored.')));
+      }
+    }
+  }
+
+  String _timeLabel(int hour, int minute) {
+    final h = hour % 12 == 0 ? 12 : hour % 12;
+    final m = minute.toString().padLeft(2, '0');
+    return '$h:$m ${hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  Widget _hourRow(
+    String title,
+    int hour,
+    int minute,
+    void Function(int, int) set,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: pal.ink,
+              ),
+            ),
+          ),
+          _wordButton(pal, 'Earlier', () {
+            final total = (hour * 60 + minute - 30) % (24 * 60);
+            set(total ~/ 60, total % 60);
+          }, filled: false),
+          const SizedBox(width: 8),
+          Text(
+            _timeLabel(hour, minute),
+            style: TextStyle(fontWeight: FontWeight.w700, color: pal.ink),
+          ),
+          const SizedBox(width: 8),
+          _wordButton(pal, 'Later', () {
+            final total = (hour * 60 + minute + 30) % (24 * 60);
+            set(total ~/ 60, total % 60);
+          }, filled: false),
+        ],
+      ),
+    );
   }
 
   // ---------------------------------------------------------- pieces
@@ -3524,10 +4515,16 @@ class _SettingsPageState extends State<SettingsPage> {
           (
             Icons.storage_outlined,
             'Storage',
-            'Permission, cache and reading history',
+            'Backup, permission, cache and history',
             _storageContent,
           ),
-          (Icons.info_outline, 'About', 'Version 1.6.0 — Steps', _aboutContent),
+          (
+            Icons.science_outlined,
+            'Experimental',
+            'Early features, all off by default',
+            _experimentalContent,
+          ),
+          (Icons.info_outline, 'About', 'Version 1.6.9 — Bell', _aboutContent),
         ];
         return ListView(
           padding: const EdgeInsets.only(bottom: 36),
@@ -3576,6 +4573,42 @@ class _SettingsPageState extends State<SettingsPage> {
       s.showImages,
       (v) => widget.onSettings((st) => st.showImages = v),
       icon: Icons.image_outlined,
+    ),
+    _toggle(
+      'Auto theme by time',
+      'Light by day, dark at night. Off by default; your manual '
+          'theme returns when this is off.',
+      s.autoTheme,
+      (v) => widget.onSettings((st) => st.autoTheme = v),
+      icon: Icons.schedule_outlined,
+    ),
+    if (s.autoTheme) ...[
+      _note(
+        'Auto theme is on. Manual theme buttons apply again when it is off.',
+      ),
+      _hourRow('Day starts', s.autoDayStart, 0, (h, m) {
+        widget.onSettings((st) => st.autoDayStart = h);
+      }),
+      _hourRow('Night starts', s.autoNightStart, 0, (h, m) {
+        widget.onSettings((st) => st.autoNightStart = h);
+      }),
+      _toggle(
+        'Sepia evening',
+        'Sepia for the two hours before night.',
+        s.autoSepiaEvening,
+        (v) => widget.onSettings((st) => st.autoSepiaEvening = v),
+        icon: Icons.wb_twilight_outlined,
+      ),
+    ],
+    _toggle(
+      'Haptics',
+      'A light tap on save, folder add and tab change.',
+      s.haptics,
+      (v) {
+        widget.onSettings((st) => st.haptics = v);
+        if (v) Haptics.tap();
+      },
+      icon: Icons.vibration_outlined,
     ),
   ];
 
@@ -3650,6 +4683,40 @@ class _SettingsPageState extends State<SettingsPage> {
       (v) => widget.onSettings((st) => st.justify = v),
       icon: Icons.format_align_justify,
     ),
+    _note('Image quality'),
+    _choices(
+      const [('low', 'Low'), ('standard', 'Standard'), ('high', 'High')],
+      s.imageQuality,
+      (v) => widget.onSettings((st) => st.imageQuality = v),
+    ),
+    _note('Contents position'),
+    _choices(
+      const [('bottom', 'Bottom pill'), ('side', 'Side tab')],
+      s.contentsPosition,
+      (v) => widget.onSettings((st) => st.contentsPosition = v),
+    ),
+    _note('Listen speed'),
+    Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: Row(
+        children: [
+          Expanded(
+            child: Slider(
+              value: s.ttsSpeed,
+              min: 0.6,
+              max: 1.6,
+              divisions: 10,
+              activeColor: pal.ink,
+              onChanged: (v) => widget.onSettings((st) => st.ttsSpeed = v),
+            ),
+          ),
+          Text(
+            '${s.ttsSpeed.toStringAsFixed(1)}x',
+            style: TextStyle(fontWeight: FontWeight.w700, color: pal.ink),
+          ),
+        ],
+      ),
+    ),
   ];
 
   List<Widget> _homeContent() => [
@@ -3682,9 +4749,84 @@ class _SettingsPageState extends State<SettingsPage> {
       (v) => widget.onSettings((st) => st.openLastArticle = v),
       icon: Icons.history_outlined,
     ),
+    _toggle(
+      'Continue reading',
+      'Unfinished articles at your place in Home.',
+      s.showContinue,
+      (v) => widget.onSettings((st) => st.showContinue = v),
+      icon: Icons.bookmark_added_outlined,
+    ),
+    _label('HOME LAYOUT ORDER'),
+    for (var i = 0; i < s.homeSections.length; i++)
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                const {
+                  'continue': 'Continue reading',
+                  'featured': 'Featured article',
+                  'most': 'Most read today',
+                  'onthisday': 'On this day',
+                }[s.homeSections[i]]!,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: pal.ink,
+                ),
+              ),
+            ),
+            _wordButton(pal, 'Up', () {
+              if (i == 0) return;
+              final order = s.homeSections;
+              final item = order.removeAt(i);
+              order.insert(i - 1, item);
+              widget.onSettings((st) => st.homeOrder = order.join(','));
+            }, filled: false),
+            const SizedBox(width: 8),
+            _wordButton(pal, 'Down', () {
+              final order = s.homeSections;
+              if (i >= order.length - 1) return;
+              final item = order.removeAt(i);
+              order.insert(i + 1, item);
+              widget.onSettings((st) => st.homeOrder = order.join(','));
+            }, filled: false),
+          ],
+        ),
+      ),
+    _toggle(
+      'Search history',
+      'Recent searches in the Search tab.',
+      s.searchHistoryEnabled,
+      (v) => widget.onSettings((st) => st.searchHistoryEnabled = v),
+      icon: Icons.manage_search_outlined,
+    ),
+    _toggle(
+      'Daily article notification',
+      'One quiet notification with the featured article.',
+      s.dailyNotif,
+      (v) {
+        widget.onSettings((st) => st.dailyNotif = v);
+        _applyDailyNotification();
+      },
+      icon: Icons.notifications_outlined,
+    ),
+    if (s.dailyNotif)
+      _hourRow('Notification time', s.dailyNotifHour, s.dailyNotifMinute, (
+        h,
+        m,
+      ) {
+        widget.onSettings((st) {
+          st.dailyNotifHour = h;
+          st.dailyNotifMinute = m;
+        });
+        _applyDailyNotification();
+      }),
   ];
 
   List<Widget> _languageContent() => [
+    _label('APP LANGUAGE', top: 22),
     _note(
       'Current: ${languageName(s.lang)} (${WikiApiConfig.host(s.lang)}). '
       'Feed, search, categories and articles follow this language.',
@@ -3701,6 +4843,55 @@ class _SettingsPageState extends State<SettingsPage> {
               native == name ? name : '$name · $native',
               () => widget.onSettings((st) => st.lang = code),
               filled: s.lang == code,
+            ),
+        ],
+      ),
+    ),
+    _label('ARTICLE LANGUAGE PAIR'),
+    _note(
+      'The translate button on an article switches only that '
+      'article between these two languages. The app language '
+      'above never changes.',
+    ),
+    _note('Primary article language'),
+    Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          for (final (code, name, _) in wikiLanguages)
+            _wordButton(
+              pal,
+              name,
+              () => widget.onSettings((st) => st.articlePrimaryLang = code),
+              filled: s.articlePrimaryLang == code,
+            ),
+        ],
+      ),
+    ),
+    _note(
+      'Secondary article language'
+      '${s.articleSecondaryLang.isEmpty ? ' (system language)' : ''}',
+    ),
+    Padding(
+      padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+      child: Wrap(
+        spacing: 10,
+        runSpacing: 10,
+        children: [
+          _wordButton(
+            pal,
+            'System language',
+            () => widget.onSettings((st) => st.articleSecondaryLang = ''),
+            filled: s.articleSecondaryLang.isEmpty,
+          ),
+          for (final (code, name, _) in wikiLanguages)
+            _wordButton(
+              pal,
+              name,
+              () => widget.onSettings((st) => st.articleSecondaryLang = code),
+              filled: s.articleSecondaryLang == code,
             ),
         ],
       ),
@@ -3798,6 +4989,8 @@ class _SettingsPageState extends State<SettingsPage> {
             ScaffoldMessenger.of(context)
                 .showSnackBar(const SnackBar(content: Text('Cache cleared.')));
           }, filled: false),
+          _wordButton(pal, 'Export backup', _exportBackup, filled: false),
+          _wordButton(pal, 'Restore backup', _importBackup, filled: false),
           _wordButton(pal, 'Clear reading history', () {
             widget.onClearHistory();
             ScaffoldMessenger.of(context).showSnackBar(
@@ -3897,7 +5090,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ),
                               ),
-                              if (version == '1.6.0')
+                              if (version == '1.6.9')
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -3943,6 +5136,74 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+
+  List<Widget> _experimentalContent() => [
+    _note(
+      'Experimental features are early and off by default. '
+      'Turning one off never touches your saved articles.',
+    ),
+    _label('START TAB'),
+    _choices(
+      const [
+        ('off', 'Home (default)'),
+        ('home', 'Home'),
+        ('search', 'Search'),
+        ('saved', 'Saved'),
+        ('last', 'Last used'),
+      ],
+      s.expStartTab,
+      (v) => widget.onSettings((st) => st.expStartTab = v),
+    ),
+    _toggle(
+      'Reading progress bar',
+      'A thin line showing how far through the article you are.',
+      s.expProgressBar,
+      (v) => widget.onSettings((st) => st.expProgressBar = v),
+      icon: Icons.linear_scale_outlined,
+    ),
+    _toggle(
+      'Focus mode',
+      'Controls hide while reading; tap the article to show them.',
+      s.expFocusMode,
+      (v) => widget.onSettings((st) => st.expFocusMode = v),
+      icon: Icons.center_focus_strong_outlined,
+    ),
+    _toggle(
+      'Swipe between articles',
+      'Swipe sideways through a list of articles.',
+      s.expSwipeArticles,
+      (v) => widget.onSettings((st) => st.expSwipeArticles = v),
+      icon: Icons.swipe_outlined,
+    ),
+    _toggle(
+      'Auto-save history',
+      'Every article you open, listed in Saved.',
+      s.expAutoHistory,
+      (v) => widget.onSettings((st) => st.expAutoHistory = v),
+      icon: Icons.history_outlined,
+    ),
+    _toggle(
+      'Compact home',
+      'Denser rows for fast scanning.',
+      s.expCompactHome,
+      (v) => widget.onSettings((st) => st.expCompactHome = v),
+      icon: Icons.view_list_outlined,
+    ),
+    _toggle(
+      'Serif everywhere',
+      'Serif for interface text too.',
+      s.expSerifEverywhere,
+      (v) => widget.onSettings((st) => st.expSerifEverywhere = v),
+      icon: Icons.font_download_outlined,
+    ),
+    _toggle(
+      'Reduce data mode',
+      'Small images, no feed pictures, text first.',
+      s.expReduceData,
+      (v) => widget.onSettings((st) => st.expReduceData = v),
+      icon: Icons.data_saver_on_outlined,
+    ),
+  ];
 
   List<Widget> _aboutContent() {
     final p = pal;
@@ -4001,7 +5262,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             Text(
-              'Version 1.6.0 — Steps',
+              'Version 1.6.9 — Bell',
               style: TextStyle(fontSize: 15, color: p.muted),
             ),
             heading(Icons.menu_book_outlined, 'About the application'),
@@ -4178,9 +5439,15 @@ class _SettingsSubPage extends StatelessWidget {
 // ---------------------------------------------------------------- onboarding
 
 class OnboardingPage extends StatefulWidget {
-  const OnboardingPage({super.key, required this.pal, required this.onDone});
+  const OnboardingPage({
+    super.key,
+    required this.pal,
+    required this.onDone,
+    this.reduceAnimations = false,
+  });
   final Palette pal;
   final VoidCallback onDone;
+  final bool reduceAnimations;
   @override
   State<OnboardingPage> createState() => _OnboardingPageState();
 }
@@ -4190,18 +5457,20 @@ class _OnboardingPageState extends State<OnboardingPage> {
   static const _pages = [
     (
       'Wickora',
-      'Wikipedia, made calm to read. Lines near forty characters, '
-          'quiet underlined links, and Contents as the main action.',
+      'This is your Wikipedia. Rebuilt in a way you actually '
+          'want to read.',
     ),
     (
-      'Read your way',
-      'Light, sepia and dark themes, text size from the article '
-          'itself, and thirty Wikipedia languages.',
+      'Read without fighting the page',
+      'Even long articles stay easy to follow. Jump to the part '
+          'you need, pick up where you stopped, and read in your '
+          'own language.',
     ),
     (
-      'Keep what matters',
-      'Save articles into folders for offline reading, and download '
-          'clean PDFs with every image — no watermark.',
+      'Yours to keep',
+      'Save what you want and come back to it. Read it later, '
+          'even without internet. No account, and nothing watching '
+          'you read.',
     ),
   ];
 
@@ -4217,44 +5486,89 @@ class _OnboardingPageState extends State<OnboardingPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 76,
-                height: 76,
-                decoration: BoxDecoration(
-                  color: pal.pill,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  'W',
-                  style: TextStyle(
-                    fontFamily: _serif,
-                    fontSize: 44,
-                    fontWeight: FontWeight.w700,
-                    color: pal.onPill,
+              AnimatedScale(
+                scale: widget.reduceAnimations ? 1 : 1 + _page * 0.03,
+                duration: widget.reduceAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 420),
+                curve: Curves.easeOutCubic,
+                child: AnimatedRotation(
+                  turns: widget.reduceAnimations ? 0 : _page * 0.008,
+                  duration: widget.reduceAnimations
+                      ? Duration.zero
+                      : const Duration(milliseconds: 420),
+                  curve: Curves.easeOutCubic,
+                  child: Container(
+                    width: 76,
+                    height: 76,
+                    decoration: BoxDecoration(
+                      color: pal.pill,
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      'W',
+                      style: TextStyle(
+                        fontFamily: _serif,
+                        fontSize: 44,
+                        fontWeight: FontWeight.w700,
+                        color: pal.onPill,
+                      ),
+                    ),
                   ),
                 ),
               ),
               const Spacer(),
-              Text(
-                title,
-                style: TextStyle(
-                  fontFamily: _serif,
-                  fontSize: 42,
-                  fontWeight: FontWeight.w700,
-                  color: pal.ink,
+              AnimatedSwitcher(
+                duration: widget.reduceAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 380),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(
+                      begin: const Offset(0.04, 0.02),
+                      end: Offset.zero,
+                    ).animate(animation),
+                    child: child,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                body,
-                style: TextStyle(fontSize: 18, height: 1.55, color: pal.ink),
+                child: Column(
+                  key: ValueKey(_page),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontFamily: _serif,
+                        fontSize: 42,
+                        fontWeight: FontWeight.w700,
+                        color: pal.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      body,
+                      style: TextStyle(
+                        fontSize: 18,
+                        height: 1.55,
+                        color: pal.ink,
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 28),
               Row(
                 children: [
                   for (var i = 0; i < _pages.length; i++)
-                    Container(
+                    AnimatedContainer(
+                      duration: widget.reduceAnimations
+                          ? Duration.zero
+                          : const Duration(milliseconds: 320),
+                      curve: Curves.easeOutCubic,
                       width: i == _page ? 26 : 8,
                       height: 8,
                       margin: const EdgeInsets.only(right: 8),
@@ -4293,7 +5607,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
 // ---------------------------------------------------------------- article
 
-typedef OpenArticle = void Function(String, {String? lang, Article? offline});
+typedef OpenArticle = void Function(
+  String, {
+  String? lang,
+  Article? offline,
+  List<String>? swipeTitles,
+  bool replace,
+});
 
 class ArticlePage extends StatefulWidget {
   const ArticlePage({
@@ -4310,6 +5630,13 @@ class ArticlePage extends StatefulWidget {
     required this.onCreateFolder,
     required this.onOpen,
     required this.onSettings,
+    this.initialPosition,
+    this.onPosition,
+    this.isOffline,
+    this.onToggleOffline,
+    this.swipeTitles,
+    this.articleLangMemory = const {},
+    this.onArticleLang,
     this.debugStayLoading = false,
   });
 
@@ -4327,6 +5654,13 @@ class ArticlePage extends StatefulWidget {
   final String Function(String) onCreateFolder;
   final OpenArticle onOpen;
   final void Function(void Function(ReaderSettings)) onSettings;
+  final ReadingPosition? initialPosition;
+  final ValueChanged<ReadingPosition>? onPosition;
+  final bool Function(Article)? isOffline;
+  final bool Function(Article)? onToggleOffline;
+  final List<String>? swipeTitles;
+  final Map<String, String> articleLangMemory;
+  final void Function(String, String)? onArticleLang;
   @override
   State<ArticlePage> createState() => _ArticlePageState();
 }
@@ -4341,13 +5675,42 @@ class _ArticlePageState extends State<ArticlePage> {
   bool _showTextCapsule = false;
   String _selectedText = '';
   String _current = 'Introduction';
+  late String _lang;
+  late String _title;
+  bool _restoredPosition = false;
+  bool _controlsVisible = true;
+  double _progress = 0;
+  bool _speaking = false;
+  int _speakingParagraph = -1;
+  List<String> _ttsSentences = [];
+  List<int> _ttsParagraphOf = [];
 
   @override
   void initState() {
     super.initState();
+    _lang = widget.lang;
+    _title = widget.title;
     _scroll.addListener(_trackCurrent);
+    _scroll.addListener(_savePositionSoon);
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'ttsProgress') {
+        final index = (call.arguments as num?)?.toInt() ?? -1;
+        if (mounted && index >= 0 && index < _ttsParagraphOf.length) {
+          setState(() => _speakingParagraph = _ttsParagraphOf[index]);
+        }
+      } else if (call.method == 'ttsDone') {
+        if (mounted) {
+          setState(() {
+            _speaking = false;
+            _speakingParagraph = -1;
+          });
+        }
+      }
+      return null;
+    });
     if (widget.offline != null && widget.offline!.extract.isNotEmpty) {
       _setArticle(widget.offline!);
+      _restorePosition();
     } else if (!widget.debugStayLoading) {
       _load();
     }
@@ -4355,8 +5718,57 @@ class _ArticlePageState extends State<ArticlePage> {
 
   @override
   void dispose() {
+    _positionTimer?.cancel();
+    _savePosition();
+    if (_speaking) {
+      _channel.invokeMethod('ttsStop').catchError((_) => null);
+    }
     _scroll.dispose();
     super.dispose();
+  }
+
+  Timer? _positionTimer;
+  void _savePositionSoon() {
+    if (_scroll.hasClients && _scroll.position.maxScrollExtent > 0) {
+      final p = (_scroll.offset / _scroll.position.maxScrollExtent).clamp(
+        0.0,
+        1.0,
+      );
+      if ((p - _progress).abs() > 0.005 && mounted) {
+        setState(() => _progress = p);
+      }
+    }
+    _positionTimer?.cancel();
+    _positionTimer = Timer(const Duration(milliseconds: 600), _savePosition);
+  }
+
+  void _savePosition() {
+    final a = _article;
+    if (a == null || !_scroll.hasClients) return;
+    final max = _scroll.position.maxScrollExtent;
+    widget.onPosition?.call(
+      ReadingPosition(
+        title: a.title,
+        lang: a.lang,
+        offset: _scroll.offset,
+        section: _current,
+        progress: max > 0 ? (_scroll.offset / max).clamp(0.0, 1.0) : 0,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        thumbnail: a.thumbnail,
+        description: a.description,
+      ),
+    );
+  }
+
+  void _restorePosition() {
+    if (_restoredPosition) return;
+    _restoredPosition = true;
+    final pos = widget.initialPosition;
+    if (pos == null || pos.offset < 40) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.jumpTo(pos.offset.clamp(0, _scroll.position.maxScrollExtent));
+    });
   }
 
   void _setArticle(Article a) {
@@ -4375,8 +5787,8 @@ class _ArticlePageState extends State<ArticlePage> {
   Future<void> _load() async {
     try {
       final a = await WikiApi.article(
-        widget.lang,
-        widget.title,
+        _lang,
+        _title,
         onSummary: (summary) {
           if (mounted && _article == null) {
             setState(() => _setArticle(summary));
@@ -4385,6 +5797,7 @@ class _ArticlePageState extends State<ArticlePage> {
       ).timeout(WikiApiConfig.articleTimeout);
       if (!mounted) return;
       setState(() => _setArticle(a));
+      _restorePosition();
     } catch (e) {
       if (!mounted) return;
       if (widget.offline != null &&
@@ -4403,39 +5816,71 @@ class _ArticlePageState extends State<ArticlePage> {
   void _trackCurrent() {
     String? found;
     for (final s in _sections) {
-      final ctx = _keys[s]?.currentContext;
-      if (ctx == null) continue;
-      final box = ctx.findRenderObject() as RenderBox?;
-      if (box == null || !box.attached) continue;
-      final y = box.localToGlobal(Offset.zero).dy;
-      if (y < 320) found = s.title;
+      for (final section in [s, ...s.children]) {
+        final ctx = _keys[section]?.currentContext;
+        if (ctx == null) continue;
+        final box = ctx.findRenderObject() as RenderBox?;
+        if (box == null || !box.attached) continue;
+        final y = box.localToGlobal(Offset.zero).dy;
+        if (y < 320) found = section.title;
+      }
     }
     if (found != null && found != _current && mounted) {
       setState(() => _current = found!);
     }
   }
 
-  void _jumpTo(Section section) {
+  /// Scrolls so [section]'s heading sits just below the floating
+  /// controls. The article body builds every section (see build),
+  /// so the heading's GlobalKey always has a context; we still
+  /// retry across frames and correct once after the animation in
+  /// case images changed heights on the way.
+  Future<void> _jumpTo(Section section) async {
+    if (!mounted) return;
     setState(() => _current = section.title);
-    var attempts = 0;
-    void tryJump() {
+    final topGap = MediaQuery.of(context).padding.top + 72;
+    for (var attempt = 0; attempt < 30; attempt++) {
       if (!mounted) return;
       final ctx = _keys[section]?.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          duration: widget.settings.reduceAnimations
-              ? Duration.zero
-              : const Duration(milliseconds: 450),
-          curve: Curves.easeOutCubic,
-          alignment: 0.02,
-        );
-      } else if (attempts++ < 6) {
-        WidgetsBinding.instance.addPostFrameCallback((_) => tryJump());
+      if (ctx != null && _scroll.hasClients) {
+        final box = ctx.findRenderObject() as RenderBox?;
+        if (box != null && box.attached) {
+          final dy = box.localToGlobal(Offset.zero).dy;
+          final target = (_scroll.offset + dy - topGap).clamp(
+            _scroll.position.minScrollExtent,
+            _scroll.position.maxScrollExtent,
+          );
+          if (widget.settings.reduceAnimations) {
+            _scroll.jumpTo(target);
+          } else {
+            await _scroll.animateTo(
+              target,
+              duration: const Duration(milliseconds: 500),
+              curve: Curves.easeOutCubic,
+            );
+          }
+          // One correction pass: late-loading images above the
+          // heading may have shifted it during the animation.
+          if (!mounted) return;
+          final ctx2 = _keys[section]?.currentContext;
+          final box2 = ctx2?.findRenderObject() as RenderBox?;
+          if (box2 != null && box2.attached && _scroll.hasClients) {
+            final dy2 = box2.localToGlobal(Offset.zero).dy;
+            if ((dy2 - topGap).abs() > 6 &&
+                _scroll.offset < _scroll.position.maxScrollExtent) {
+              _scroll.jumpTo(
+                (_scroll.offset + dy2 - topGap).clamp(
+                  _scroll.position.minScrollExtent,
+                  _scroll.position.maxScrollExtent,
+                ),
+              );
+            }
+          }
+          return;
+        }
       }
+      await WidgetsBinding.instance.endOfFrame;
     }
-
-    WidgetsBinding.instance.addPostFrameCallback((_) => tryJump());
   }
 
   Future<void> _platform(String method, [Map<String, dynamic>? args]) async {
@@ -4725,6 +6170,15 @@ class _ArticlePageState extends State<ArticlePage> {
               () => _showFolderPicker(a),
             ),
             option(
+              (widget.isOffline?.call(a) ?? false)
+                  ? Icons.offline_pin
+                  : Icons.offline_pin_outlined,
+              (widget.isOffline?.call(a) ?? false)
+                  ? 'Remove from Offline'
+                  : 'Save offline',
+              () => _toggleOffline(a),
+            ),
+            option(
               Icons.share_outlined,
               'Share',
               () => _platform('shareText', {'text': '${a.title} — ${a.url}'}),
@@ -4765,9 +6219,237 @@ class _ArticlePageState extends State<ArticlePage> {
     );
   }
 
-  void _showFind() {
+  void _toggleOffline(Article a) {
+    final now = widget.onToggleOffline?.call(a) ?? false;
+    Haptics.tap();
+    setState(() {});
+    if (now) {
+      // Best effort: warm the image cache for offline viewing.
+      for (final image in a.images.take(30)) {
+        precacheImage(
+          NetworkImage(image.url),
+          context,
+        ).then((_) {}, onError: (_) {});
+      }
+      if (a.thumbnail != null) {
+        precacheImage(
+          NetworkImage(a.thumbnail!),
+          context,
+        ).then((_) {}, onError: (_) {});
+      }
+    }
+    _toast(now ? 'Saved offline on this phone' : 'Removed from Offline');
+  }
+
+  String get _secondaryLang {
+    final chosen = widget.settings.articleSecondaryLang;
+    if (chosen.isNotEmpty) return chosen;
+    final system = Platform.localeName.split('_').first.toLowerCase();
+    return wikiLanguages.any((l) => l.$1 == system) ? system : 'ml';
+  }
+
+  Future<void> _toggleArticleLanguage(Article a) async {
+    final primary = widget.settings.articlePrimaryLang;
+    final secondary = _secondaryLang;
+    final target = a.lang == secondary ? primary : secondary;
+    if (target == a.lang) {
+      _toast('Primary and secondary languages are the same.');
+      return;
+    }
+    _toast('Looking for ${languageName(target)}…');
+    String? equivalent;
+    try {
+      equivalent = await WikiApi.langlink(a.lang, a.title, target);
+    } catch (_) {}
+    if (!mounted) return;
+    if (equivalent == null) {
+      _toast('No ${languageName(target)} version of this article.');
+      return;
+    }
+    widget.onArticleLang?.call('${primary}:${a.title}', '$target:$equivalent');
+    setState(() {
+      _lang = target;
+      _title = equivalent!;
+      _article = null;
+      _error = null;
+      _restoredPosition = true;
+    });
+    _load();
+  }
+
+  List<String> get _paragraphs => [
+    for (final s in _sections) ...[
+      ...s.paragraphs,
+      for (final c in s.children) ...c.paragraphs,
+    ],
+  ];
+
+  Future<void> _toggleSpeech(Article a) async {
+    if (_speaking) {
+      try {
+        await _channel.invokeMethod('ttsStop');
+      } catch (_) {}
+      setState(() {
+        _speaking = false;
+        _speakingParagraph = -1;
+      });
+      return;
+    }
+    _ttsSentences = [];
+    _ttsParagraphOf = [];
+    final paragraphs = _paragraphs;
+    for (var i = 0; i < paragraphs.length; i++) {
+      for (final sentence in splitSentences(paragraphs[i])) {
+        _ttsSentences.add(sentence);
+        _ttsParagraphOf.add(i);
+      }
+    }
+    if (_ttsSentences.isEmpty) {
+      _toast('Nothing to read aloud here.');
+      return;
+    }
+    setState(() {
+      _speaking = true;
+      _speakingParagraph = 0;
+    });
+    try {
+      await _channel.invokeMethod('ttsSpeak', {
+        'sentences': _ttsSentences,
+        'lang': a.lang,
+        'speed': widget.settings.ttsSpeed,
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _speaking = false;
+          _speakingParagraph = -1;
+        });
+        _toast('Text to speech is not available on this phone.');
+      }
+    }
+  }
+
+  Future<void> _linkPreview(String title) async {
     final pal = widget.pal;
+    Article? summary;
+    try {
+      summary = await WikiApi.summary(_lang, title);
+    } catch (_) {}
+    if (!mounted) return;
+    final a = summary;
     showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width),
+      builder: (sheetContext) => Container(
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: pal.bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        padding: EdgeInsets.fromLTRB(
+          24,
+          14,
+          24,
+          MediaQuery.of(sheetContext).padding.bottom + 26,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 44,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: pal.faint,
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (a?.thumbnail != null && widget.settings.imagesVisible) ...[
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.network(
+                      widget.settings.img(a!.thumbnail, 'thumb'),
+                      width: 72,
+                      height: 72,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                ],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        a?.title ?? title,
+                        style: TextStyle(
+                          fontFamily: _serif,
+                          fontFamilyFallback: _serifFallback,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                          color: pal.ink,
+                        ),
+                      ),
+                      if ((a?.description ?? '').isNotEmpty)
+                        Text(
+                          a!.description,
+                          style: TextStyle(fontSize: 14, color: pal.muted),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if ((a?.extract ?? '').isNotEmpty) ...[
+              const SizedBox(height: 14),
+              Text(
+                a!.extract,
+                maxLines: 5,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 15.5, height: 1.5, color: pal.ink),
+              ),
+            ],
+            const SizedBox(height: 18),
+            _wordButton(pal, 'Open article', () {
+              Navigator.of(sheetContext).pop();
+              widget.onOpen(title, lang: _lang);
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _swipeArticle(int direction) {
+    final titles = widget.swipeTitles;
+    if (titles == null || titles.length < 2) return;
+    final index = titles.indexOf(_title);
+    if (index < 0) return;
+    final next = index + direction;
+    if (next < 0 || next >= titles.length) {
+      _toast(direction > 0 ? 'Last article in this list' : 'First article');
+      return;
+    }
+    widget.onOpen(
+      titles[next],
+      lang: _lang,
+      swipeTitles: titles,
+      replace: true,
+    );
+  }
+
+  Future<void> _showFind() async {
+    final pal = widget.pal;
+    final section = await showModalBottomSheet<Section>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -4775,31 +6457,29 @@ class _ArticlePageState extends State<ArticlePage> {
       builder: (sheetContext) => _FindSheet(
         pal: pal,
         sections: _sections,
-        onJump: (section) {
-          Navigator.of(sheetContext).pop();
-          _jumpTo(section);
-        },
+        onJump: (section) => Navigator.of(sheetContext).pop(section),
       ),
     );
+    if (section != null) await _jumpTo(section);
   }
 
-  void _showContents() {
-    showModalBottomSheet<void>(
+  Future<void> _showContents() async {
+    final section = await showModalBottomSheet<Section>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width),
-      builder: (_) => _ContentsSheet(
+      builder: (sheetContext) => _ContentsSheet(
         pal: widget.pal,
         article: _article!,
         sections: _sections,
         current: _current,
-        onJump: (section) {
-          Navigator.of(context).pop();
-          _jumpTo(section);
-        },
+        onJump: (section) => Navigator.of(sheetContext).pop(section),
       ),
     );
+    // The sheet future completes only after its closing animation,
+    // so the scroll below is never fighting the sheet.
+    if (section != null) await _jumpTo(section);
   }
 
   @override
@@ -4897,6 +6577,9 @@ class _ArticlePageState extends State<ArticlePage> {
     }
     final a = _article!;
     final saved = widget.isSaved(a);
+    var paraIndex = 0;
+    final focus = widget.settings.expFocusMode;
+    final showControls = !focus || _controlsVisible;
     final heroHeight = MediaQuery.of(context).size.height * 0.38;
     return Scaffold(
       backgroundColor: pal.bg,
@@ -4940,244 +6623,332 @@ class _ArticlePageState extends State<ArticlePage> {
                 ],
               );
             },
-            child: CustomScrollView(
-              controller: _scroll,
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Lead image full-bleed to the top, fading into the page.
-                      if (widget.settings.showImages && a.thumbnail != null)
-                        SizedBox(
-                          height: heroHeight,
-                          width: double.infinity,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.network(
-                                a.thumbnail!,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) =>
-                                    Container(color: pal.greyPill),
-                              ),
-                              DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: [
-                                      Colors.black.withValues(alpha: 0.35),
-                                      Colors.transparent,
-                                      pal.bg,
-                                    ],
-                                    stops: const [0, 0.45, 1],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
-                        SizedBox(
-                          height: MediaQuery.of(context).padding.top + 84,
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              a.title,
-                              style: TextStyle(
-                                fontFamily: _serif,
-                                fontFamilyFallback: _serifFallback,
-                                fontSize: 44,
-                                height: 1.08,
-                                fontWeight: FontWeight.w700,
-                                color: pal.ink,
-                              ),
-                            ),
-                            if (a.description.isNotEmpty) ...[
-                              const SizedBox(height: 6),
-                              Text(
-                                a.description,
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  color: pal.muted,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Material(
-                        color: pal.ink,
-                        borderRadius: BorderRadius.circular(999),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(999),
-                          onTap: _savingPdf ? null : _downloadPdf,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 18,
-                              vertical: 11,
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+            // SingleChildScrollView + Column builds EVERY section,
+            // so Contents/find jumps always find their heading.
+            // (A lazy SliverList left deep headings unbuilt, their
+            // GlobalKeys context-less, and jumps silently failed.)
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: focus
+                  ? () => setState(() => _controlsVisible = !_controlsVisible)
+                  : null,
+              onHorizontalDragEnd: widget.settings.expSwipeArticles
+                  ? (details) {
+                      final v = details.primaryVelocity ?? 0;
+                      if (v < -350) _swipeArticle(1);
+                      if (v > 350) _swipeArticle(-1);
+                    }
+                  : null,
+              child: SingleChildScrollView(
+                controller: _scroll,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Lead image full-bleed to the top, fading into the page.
+                        if (widget.settings.imagesVisible &&
+                            a.thumbnail != null)
+                          SizedBox(
+                            height: heroHeight,
+                            width: double.infinity,
+                            child: Stack(
+                              fit: StackFit.expand,
                               children: [
-                                Icon(
-                                  Icons.download_outlined,
-                                  size: 18,
-                                  color: pal.bg,
+                                Image.network(
+                                  widget.settings.img(a.thumbnail, 'hero'),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, __, ___) =>
+                                      Container(color: pal.greyPill),
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  _savingPdf
-                                      ? 'Preparing PDF…'
-                                      : 'Download PDF',
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                    color: pal.bg,
+                                DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Colors.black.withValues(alpha: 0.35),
+                                        Colors.transparent,
+                                        pal.bg,
+                                      ],
+                                      stops: const [0, 0.45, 1],
+                                    ),
                                   ),
                                 ),
                               ],
+                            ),
+                          )
+                        else
+                          SizedBox(
+                            height: MediaQuery.of(context).padding.top + 84,
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      a.title,
+                                      style: TextStyle(
+                                        fontFamily: _serif,
+                                        fontFamilyFallback: _serifFallback,
+                                        fontSize: 44,
+                                        height: 1.08,
+                                        fontWeight: FontWeight.w700,
+                                        color: pal.ink,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Tooltip(
+                                    message: _speaking
+                                        ? 'Stop listening'
+                                        : 'Listen to article',
+                                    child: Material(
+                                      color: pal.greyPill,
+                                      shape: const CircleBorder(),
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: () => _toggleSpeech(a),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(13),
+                                          child: Icon(
+                                            _speaking
+                                                ? Icons.stop_outlined
+                                                : Icons.volume_up_outlined,
+                                            size: 23,
+                                            color: pal.ink,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (a.description.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                Text(
+                                  a.description,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    color: pal.muted,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Material(
+                          color: pal.ink,
+                          borderRadius: BorderRadius.circular(999),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: _savingPdf ? null : _downloadPdf,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 18,
+                                vertical: 11,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.download_outlined,
+                                    size: 18,
+                                    color: pal.bg,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    _savingPdf
+                                        ? 'Preparing PDF…'
+                                        : 'Download PDF',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w600,
+                                      color: pal.bg,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                ),
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 130),
-                  sliver: SliverList(
-                    delegate: SliverChildListDelegate([
-                      for (final s in _sections) ...[
-                        if (s.level > 1)
-                          Padding(
-                            key: _keys[s],
-                            padding: const EdgeInsets.only(top: 30, bottom: 12),
-                            child: Text(
-                              s.title,
-                              style: TextStyle(
-                                fontFamily: _serif,
-                                fontFamilyFallback: _serifFallback,
-                                fontSize: 29,
-                                fontWeight: FontWeight.w700,
-                                color: pal.ink,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 130),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (final s in _sections) ...[
+                            if (s.level > 1)
+                              Padding(
+                                key: _keys[s],
+                                padding: const EdgeInsets.only(
+                                  top: 30,
+                                  bottom: 12,
+                                ),
+                                child: Text(
+                                  s.title,
+                                  style: TextStyle(
+                                    fontFamily: _serif,
+                                    fontFamilyFallback: _serifFallback,
+                                    fontSize: 29,
+                                    fontWeight: FontWeight.w700,
+                                    color: pal.ink,
+                                  ),
+                                ),
+                              )
+                            else
+                              SizedBox(key: _keys[s], height: 0),
+                            for (final para in s.paragraphs)
+                              _Paragraph(
+                                pal: pal,
+                                text: para,
+                                links: a.links,
+                                settings: widget.settings,
+                                boldLead:
+                                    s.level == 1 && para == s.paragraphs.first,
+                                leadWord: a.title,
+                                onLink: (t) => widget.onOpen(t, lang: a.lang),
+                                onLinkLongPress: _linkPreview,
+                                highlight: _speakingParagraph == paraIndex++,
                               ),
-                            ),
-                          )
-                        else
-                          SizedBox(key: _keys[s], height: 0),
-                        for (final para in s.paragraphs)
-                          _Paragraph(
-                            pal: pal,
-                            text: para,
-                            links: a.links,
-                            settings: widget.settings,
-                            boldLead:
-                                s.level == 1 && para == s.paragraphs.first,
-                            leadWord: a.title,
-                            onLink: (t) => widget.onOpen(t, lang: a.lang),
-                          ),
-                        if (widget.settings.showImages)
-                          for (final image in s.images)
-                            _SectionImage(pal: pal, image: image),
-                        for (final c in s.children) ...[
-                          Padding(
-                            key: _keys[c],
-                            padding: const EdgeInsets.only(top: 24, bottom: 10),
-                            child: Text(
-                              c.title,
-                              style: TextStyle(
-                                fontFamily: _serif,
-                                fontFamilyFallback: _serifFallback,
-                                fontSize: 23,
-                                fontWeight: FontWeight.w700,
-                                color: pal.ink,
+                            if (widget.settings.imagesVisible)
+                              for (final image in s.images)
+                                _SectionImage(
+                                  pal: pal,
+                                  image: image,
+                                  settings: widget.settings,
+                                ),
+                            for (final c in s.children) ...[
+                              Padding(
+                                key: _keys[c],
+                                padding: const EdgeInsets.only(
+                                  top: 24,
+                                  bottom: 10,
+                                ),
+                                child: Text(
+                                  c.title,
+                                  style: TextStyle(
+                                    fontFamily: _serif,
+                                    fontFamilyFallback: _serifFallback,
+                                    fontSize: 23,
+                                    fontWeight: FontWeight.w700,
+                                    color: pal.ink,
+                                  ),
+                                ),
                               ),
-                            ),
+                              for (final para in c.paragraphs)
+                                _Paragraph(
+                                  pal: pal,
+                                  text: para,
+                                  links: a.links,
+                                  settings: widget.settings,
+                                  onLink: (t) => widget.onOpen(t, lang: a.lang),
+                                  onLinkLongPress: _linkPreview,
+                                  highlight: _speakingParagraph == paraIndex++,
+                                ),
+                              if (widget.settings.imagesVisible)
+                                for (final image in c.images)
+                                  _SectionImage(
+                                    pal: pal,
+                                    image: image,
+                                    settings: widget.settings,
+                                  ),
+                            ],
+                          ],
+                          const SizedBox(height: 36),
+                          Divider(color: pal.faint),
+                          const SizedBox(height: 14),
+                          Text(
+                            'From Wikipedia, available under CC BY-SA. '
+                            'Wickora is an independent reader.',
+                            style: TextStyle(fontSize: 13, color: pal.muted),
                           ),
-                          for (final para in c.paragraphs)
-                            _Paragraph(
-                              pal: pal,
-                              text: para,
-                              links: a.links,
-                              settings: widget.settings,
-                              onLink: (t) => widget.onOpen(t, lang: a.lang),
-                            ),
-                          if (widget.settings.showImages)
-                            for (final image in c.images)
-                              _SectionImage(pal: pal, image: image),
                         ],
-                      ],
-                      const SizedBox(height: 36),
-                      Divider(color: pal.faint),
-                      const SizedBox(height: 14),
-                      Text(
-                        'From Wikipedia, available under CC BY-SA. '
-                        'Wickora is an independent reader.',
-                        style: TextStyle(fontSize: 13, color: pal.muted),
                       ),
-                    ]),
-                  ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
-          // Floating controls over the hero.
-          Positioned(
-            top: MediaQuery.of(context).padding.top + 10,
-            left: 16,
-            child: Row(
-              children: [
-                _floatCircle(
-                  Icons.chevron_left,
-                  'Back',
-                  () => Navigator.of(context).pop(),
-                ),
-                const SizedBox(width: 10),
-                _floatCircle(
-                  null,
-                  'Wickora home',
-                  () => Navigator.of(context).popUntil((r) => r.isFirst),
-                  label: 'W',
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            top: MediaQuery.of(context).padding.top + 10,
-            right: 16,
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xE6262628),
-                borderRadius: BorderRadius.circular(26),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            ),
+          ),
+          if (widget.settings.expProgressBar)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: LinearProgressIndicator(
+                value: _progress,
+                minHeight: 3,
+                color: pal.ink,
+                backgroundColor: pal.faint,
+              ),
+            ),
+          // Floating controls over the hero.
+          if (showControls)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 10,
+              left: 16,
               child: Row(
-                mainAxisSize: MainAxisSize.min,
                 children: [
-                  _floatIcon(Icons.search, 'Find in article', _showFind),
-                  _floatIcon(
-                    Icons.create_new_folder_outlined,
-                    'Add to folder',
-                    () => _showFolderPicker(a),
+                  _floatCircle(
+                    Icons.chevron_left,
+                    'Back',
+                    () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 10),
+                  _floatCircle(
+                    null,
+                    'Wickora home',
+                    () => Navigator.of(context).popUntil((r) => r.isFirst),
+                    label: 'W',
                   ),
                 ],
               ),
             ),
-          ),
+          if (showControls)
+            Positioned(
+              top: MediaQuery.of(context).padding.top + 10,
+              right: 16,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xE6262628),
+                  borderRadius: BorderRadius.circular(26),
+                ),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _floatIcon(Icons.search, 'Find in article', _showFind),
+                    _floatIcon(
+                      Icons.create_new_folder_outlined,
+                      'Add to folder',
+                      () => _showFolderPicker(a),
+                    ),
+                    _floatIcon(
+                      (widget.isOffline?.call(a) ?? false)
+                          ? Icons.offline_pin
+                          : Icons.offline_pin_outlined,
+                      'Save offline',
+                      () => _toggleOffline(a),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_showTextCapsule)
             Positioned(
               left: 16,
@@ -5238,97 +7009,131 @@ class _ArticlePageState extends State<ArticlePage> {
                 ),
               ),
             ),
+          if (showControls && widget.settings.contentsPosition == 'side')
+            Positioned(
+              right: 0,
+              top: MediaQuery.of(context).size.height * 0.42,
+              child: Material(
+                color: pal.pill,
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(18),
+                ),
+                child: InkWell(
+                  onTap: _showContents,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 18,
+                    ),
+                    child: RotatedBox(
+                      quarterTurns: 3,
+                      child: Text(
+                        'Contents',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: pal.onPill,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           // Bottom bar: Contents is the main labelled action.
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: MediaQuery.of(context).padding.bottom + 14,
-            child: Row(
-              children: [
-                Material(
-                  color: pal.pill,
-                  shape: const StadiumBorder(),
-                  child: InkWell(
-                    customBorder: const StadiumBorder(),
-                    onTap: _showContents,
-                    child: Padding(
+          if (showControls)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: MediaQuery.of(context).padding.bottom + 14,
+              child: Row(
+                children: [
+                  if (widget.settings.contentsPosition != 'side')
+                    Material(
+                      color: pal.pill,
+                      shape: const StadiumBorder(),
+                      child: InkWell(
+                        customBorder: const StadiumBorder(),
+                        onTap: _showContents,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 22,
+                            vertical: 15,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.list, size: 20, color: pal.onPill),
+                              const SizedBox(width: 10),
+                              Text(
+                                'Contents',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: pal.onPill,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (widget.settings.contentsPosition != 'side')
+                    const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: pal.greyPill,
+                        borderRadius: BorderRadius.circular(26),
+                      ),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 22,
-                        vertical: 15,
+                        horizontal: 4,
+                        vertical: 4,
                       ),
                       child: Row(
-                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: [
-                          Icon(Icons.list, size: 20, color: pal.onPill),
-                          const SizedBox(width: 10),
-                          Text(
-                            'Contents',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: pal.onPill,
+                          _barIcon(
+                            Icons.translate,
+                            'Switch article language',
+                            pal,
+                            () => _toggleArticleLanguage(a),
+                          ),
+                          _barIcon(
+                            saved ? Icons.bookmark : Icons.bookmark_border,
+                            saved ? 'Saved' : 'Save',
+                            pal,
+                            () => _toggleSave(a),
+                          ),
+                          _barIcon(
+                            Icons.share_outlined,
+                            'Share',
+                            pal,
+                            () => _platform('shareText', {
+                              'text': '${a.title} — ${a.url}',
+                            }),
+                          ),
+                          _barIcon(
+                            Icons.text_fields,
+                            'Text size',
+                            pal,
+                            () => setState(
+                              () => _showTextCapsule = !_showTextCapsule,
                             ),
+                          ),
+                          _barIcon(
+                            Icons.more_horiz,
+                            'Article options',
+                            pal,
+                            () => _showOptions(a),
                           ),
                         ],
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: pal.greyPill,
-                      borderRadius: BorderRadius.circular(26),
-                    ),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        _barIcon(Icons.translate, 'Language', pal, () {
-                          _toast(
-                            'Reading in ${languageName(widget.settings.lang)}. '
-                            'Change language in Settings.',
-                          );
-                        }),
-                        _barIcon(
-                          saved ? Icons.bookmark : Icons.bookmark_border,
-                          saved ? 'Saved' : 'Save',
-                          pal,
-                          () => _toggleSave(a),
-                        ),
-                        _barIcon(
-                          Icons.share_outlined,
-                          'Share',
-                          pal,
-                          () => _platform('shareText', {
-                            'text': '${a.title} — ${a.url}',
-                          }),
-                        ),
-                        _barIcon(
-                          Icons.text_fields,
-                          'Text size',
-                          pal,
-                          () => setState(
-                            () => _showTextCapsule = !_showTextCapsule,
-                          ),
-                        ),
-                        _barIcon(
-                          Icons.more_horiz,
-                          'Article options',
-                          pal,
-                          () => _showOptions(a),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -5401,9 +7206,10 @@ class _ArticlePageState extends State<ArticlePage> {
 
 /// In-article image with its caption, at reading width.
 class _SectionImage extends StatelessWidget {
-  const _SectionImage({required this.pal, required this.image});
+  const _SectionImage({required this.pal, required this.image, this.settings});
   final Palette pal;
   final ArticleImage image;
+  final ReaderSettings? settings;
 
   @override
   Widget build(BuildContext context) {
@@ -5415,7 +7221,7 @@ class _SectionImage extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
             child: Image.network(
-              image.url,
+              settings?.img(image.url, 'section') ?? image.url,
               width: double.infinity,
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -5434,6 +7240,49 @@ class _SectionImage extends StatelessWidget {
   }
 }
 
+/// Link recognizer supporting tap and long-press preview.
+class _LinkRecognizer extends TapGestureRecognizer {
+  _LinkRecognizer({required VoidCallback onTap, required this.onLongPress}) {
+    this.onTap = onTap;
+  }
+  final VoidCallback onLongPress;
+  Timer? _timer;
+  @override
+  void handleTapDown({required PointerDownEvent down}) {
+    super.handleTapDown(down: down);
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 500), () {
+      onLongPress();
+      resolve(GestureDisposition.rejected);
+    });
+  }
+
+  @override
+  void handleTapUp({
+    required PointerDownEvent down,
+    required PointerUpEvent up,
+  }) {
+    _timer?.cancel();
+    super.handleTapUp(down: down, up: up);
+  }
+
+  @override
+  void handleTapCancel({
+    PointerCancelEvent? cancel,
+    required PointerDownEvent down,
+    required String reason,
+  }) {
+    _timer?.cancel();
+    super.handleTapCancel(cancel: cancel, down: down, reason: reason);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+}
+
 /// Body paragraph: near-black text, links as quiet grey underlines.
 class _Paragraph extends StatelessWidget {
   const _Paragraph({
@@ -5442,6 +7291,8 @@ class _Paragraph extends StatelessWidget {
     required this.links,
     required this.settings,
     required this.onLink,
+    this.onLinkLongPress,
+    this.highlight = false,
     this.boldLead = false,
     this.leadWord,
   });
@@ -5450,6 +7301,8 @@ class _Paragraph extends StatelessWidget {
   final List<String> links;
   final ReaderSettings settings;
   final ValueChanged<String> onLink;
+  final ValueChanged<String>? onLinkLongPress;
+  final bool highlight;
   final bool boldLead;
   final String? leadWord;
 
@@ -5510,14 +7363,26 @@ class _Paragraph extends StatelessWidget {
             decorationColor: pal.muted,
             decorationThickness: 1.1,
           ),
-          recognizer: TapGestureRecognizer()..onTap = () => onLink(hit!),
+          recognizer: _LinkRecognizer(
+            onTap: () => onLink(hit!),
+            onLongPress: () => onLinkLongPress?.call(hit!),
+          ),
         ),
       );
       rest = rest.substring(hitAt + hit.length);
       first = false;
     }
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: highlight
+          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 8)
+          : EdgeInsets.zero,
+      decoration: highlight
+          ? BoxDecoration(
+              color: pal.highlight,
+              borderRadius: BorderRadius.circular(12),
+            )
+          : null,
       child: ConstrainedBox(
         // ~40 characters per line on a phone.
         constraints: const BoxConstraints(maxWidth: 400),

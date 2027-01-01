@@ -1,6 +1,6 @@
 # Wickora
 
-Current version: **1.6.0 — Steps**.
+Current version: **1.6.9 — Bell**.
 
 **Wikipedia, made calm to read.**
 
@@ -39,8 +39,15 @@ on the action that matters most — **Contents**.
   watermark. Image quality (Standard / High) lives in Settings.
 - **Settings** — each category (Appearance, Reading, Home, Language
   with thirty Wikipedia languages, Saved, Downloads, Storage,
-  About) opens its own page. About carries licences, the design
-  inspiration credit and a named changelog.
+  Experimental, About) opens its own page. Experimental sits just
+  above About, everything off by default. About carries licences,
+  the design inspiration credit and a named changelog.
+- **Bell additions** — reading position memory with Continue
+  reading, optional auto theme by time, image quality, offline
+  articles in their own Saved tab, daily article notification,
+  home layout order, search history, link preview, backup and
+  restore, per-article language pair, and listen with text to
+  speech and paragraph highlighting.
 
 ## Design credit
 

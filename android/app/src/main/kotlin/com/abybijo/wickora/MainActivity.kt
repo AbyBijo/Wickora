@@ -8,7 +8,14 @@ import android.os.Build
 import android.app.Activity
 import android.provider.DocumentsContract
 import android.provider.Settings
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.io.File
+import java.util.Calendar
+import java.util.Locale
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,6 +24,15 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPermissionResult: MethodChannel.Result? = null
     private var pendingFolderResult: MethodChannel.Result? = null
+    private var pendingNotificationResult: MethodChannel.Result? = null
+    private var pendingExportResult: MethodChannel.Result? = null
+    private var pendingImportResult: MethodChannel.Result? = null
+    private var pendingExportContent: String = ""
+    private var channel: MethodChannel? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var pendingSpeech: Triple<List<String>, String, Double>? = null
+    private var ttsTotal = 0
 
     private fun storageStatus(): String = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "not_needed"
@@ -36,6 +52,14 @@ class MainActivity : FlutterActivity() {
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             pendingPermissionResult?.success(if (granted) "granted" else "denied")
             pendingPermissionResult = null
+        }
+        if (requestCode == NOTIFICATION_REQUEST) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingNotificationResult?.success(
+                if (granted) "granted" else "denied",
+            )
+            pendingNotificationResult = null
         }
     }
 
@@ -67,12 +91,131 @@ class MainActivity : FlutterActivity() {
             }
             pendingFolderResult = null
         }
+
+        if (requestCode == EXPORT_REQUEST) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                pendingExportResult?.success(null)
+            } else {
+                try {
+                    contentResolver.openOutputStream(uri, "wt")?.use {
+                        it.write(pendingExportContent.toByteArray(Charsets.UTF_8))
+                    }
+                    pendingExportResult?.success(
+                        uri.lastPathSegment ?: "wickora-backup.json",
+                    )
+                } catch (e: Exception) {
+                    pendingExportResult?.error("EXPORT_FAILED", e.message, null)
+                }
+            }
+            pendingExportResult = null
+            pendingExportContent = ""
+        }
+        if (requestCode == IMPORT_REQUEST) {
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                pendingImportResult?.success(null)
+            } else {
+                try {
+                    val text = contentResolver.openInputStream(uri)?.use {
+                        it.readBytes().toString(Charsets.UTF_8)
+                    }
+                    pendingImportResult?.success(text)
+                } catch (e: Exception) {
+                    pendingImportResult?.error("IMPORT_FAILED", e.message, null)
+                }
+            }
+            pendingImportResult = null
+        }
+    }
+
+    private fun dailyPendingIntent(
+        title: String,
+        body: String,
+    ): PendingIntent {
+        val intent = Intent(this, DailyArticleReceiver::class.java).apply {
+            putExtra("title", title)
+            putExtra("body", body)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            4201,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun speakSentences(
+        sentences: List<String>,
+        lang: String,
+        speed: Double,
+    ) {
+        val engine = tts ?: return
+        try {
+            engine.language = Locale.forLanguageTag(lang)
+        } catch (_: Exception) {
+        }
+        ttsTotal = sentences.size
+        engine.setSpeechRate(speed.toFloat().coerceIn(0.5f, 2.0f))
+        engine.stop()
+        sentences.forEachIndexed { index, sentence ->
+            engine.speak(
+                sentence,
+                if (index == 0) {
+                    TextToSpeech.QUEUE_FLUSH
+                } else {
+                    TextToSpeech.QUEUE_ADD
+                },
+                null,
+                index.toString(),
+            )
+        }
+    }
+
+    private fun ensureTts() {
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                tts?.setOnUtteranceProgressListener(
+                    object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            val index = utteranceId?.toIntOrNull() ?: return
+                            runOnUiThread {
+                                channel?.invokeMethod("ttsProgress", index)
+                            }
+                        }
+
+                        override fun onDone(utteranceId: String?) {
+                            val index = utteranceId?.toIntOrNull() ?: return
+                            if (index >= ttsTotal - 1) {
+                                runOnUiThread {
+                                    channel?.invokeMethod("ttsDone", null)
+                                }
+                            }
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            runOnUiThread {
+                                channel?.invokeMethod("ttsDone", null)
+                            }
+                        }
+                    },
+                )
+                pendingSpeech?.let { (sentences, lang, speed) ->
+                    speakSentences(sentences, lang, speed)
+                }
+                pendingSpeech = null
+            }
+        }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
-            .setMethodCallHandler { call, result ->
+        channel =
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        channel?.setMethodCallHandler { call, result ->
                 when (call.method) {
                     // App-private storage for saved articles and settings.
                     "getFilesDir" -> result.success(filesDir.absolutePath)
@@ -195,14 +338,129 @@ class MainActivity : FlutterActivity() {
                     }
 
 
+                    "requestNotificationPermission" -> {
+                        when {
+                            Build.VERSION.SDK_INT < 33 ->
+                                result.success("granted")
+                            checkSelfPermission(
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            ) == PackageManager.PERMISSION_GRANTED ->
+                                result.success("granted")
+                            else -> {
+                                pendingNotificationResult = result
+                                requestPermissions(
+                                    arrayOf(
+                                        Manifest.permission.POST_NOTIFICATIONS,
+                                    ),
+                                    NOTIFICATION_REQUEST,
+                                )
+                            }
+                        }
+                    }
+
+                    "scheduleDailyNotification" -> {
+                        val hour = call.argument<Number>("hour")?.toInt() ?: 8
+                        val minute =
+                            call.argument<Number>("minute")?.toInt() ?: 0
+                        val title = call.argument<String>("title")
+                            ?: "Today on Wikipedia"
+                        val body = call.argument<String>("body")
+                            ?: "Open Wickora for today's featured article."
+                        val calendar = Calendar.getInstance().apply {
+                            set(Calendar.HOUR_OF_DAY, hour)
+                            set(Calendar.MINUTE, minute)
+                            set(Calendar.SECOND, 0)
+                            if (timeInMillis <= System.currentTimeMillis()) {
+                                add(Calendar.DAY_OF_YEAR, 1)
+                            }
+                        }
+                        val alarm = getSystemService(Context.ALARM_SERVICE)
+                            as AlarmManager
+                        alarm.setInexactRepeating(
+                            AlarmManager.RTC_WAKEUP,
+                            calendar.timeInMillis,
+                            AlarmManager.INTERVAL_DAY,
+                            dailyPendingIntent(title, body),
+                        )
+                        result.success(true)
+                    }
+
+                    "cancelDailyNotification" -> {
+                        val alarm = getSystemService(Context.ALARM_SERVICE)
+                            as AlarmManager
+                        alarm.cancel(dailyPendingIntent("", ""))
+                        result.success(true)
+                    }
+
+                    "exportTextFile" -> {
+                        pendingExportResult = result
+                        pendingExportContent =
+                            call.argument<String>("content").orEmpty()
+                        val intent = Intent(
+                            Intent.ACTION_CREATE_DOCUMENT,
+                        ).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/json"
+                            putExtra(
+                                Intent.EXTRA_TITLE,
+                                call.argument<String>("fileName")
+                                    ?: "wickora-backup.json",
+                            )
+                        }
+                        startActivityForResult(intent, EXPORT_REQUEST)
+                    }
+
+                    "importTextFile" -> {
+                        pendingImportResult = result
+                        val intent = Intent(
+                            Intent.ACTION_OPEN_DOCUMENT,
+                        ).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                        }
+                        startActivityForResult(intent, IMPORT_REQUEST)
+                    }
+
+                    "ttsSpeak" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val sentences =
+                            call.argument<List<String>>("sentences")
+                                ?: emptyList()
+                        val lang = call.argument<String>("lang") ?: "en"
+                        val speed =
+                            call.argument<Number>("speed")?.toDouble() ?: 1.0
+                        ensureTts()
+                        if (ttsReady) {
+                            speakSentences(sentences, lang, speed)
+                        } else {
+                            pendingSpeech = Triple(sentences, lang, speed)
+                        }
+                        result.success(true)
+                    }
+
+                    "ttsStop" -> {
+                        tts?.stop()
+                        pendingSpeech = null
+                        result.success(true)
+                    }
+
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        tts?.stop()
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     companion object {
         private const val CHANNEL = "wickora/platform"
         private const val STORAGE_REQUEST = 4101
         private const val FOLDER_REQUEST = 4102
+        private const val NOTIFICATION_REQUEST = 4103
+        private const val EXPORT_REQUEST = 4104
+        private const val IMPORT_REQUEST = 4105
     }
 }
