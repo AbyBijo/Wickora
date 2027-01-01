@@ -157,7 +157,7 @@ object PdfExporter {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.setRequestProperty(
             "User-Agent",
-            "Wickora/1.5.0 (Android; contact: abybijo1978@gmail.com)",
+            "Wickora/1.6.15 (Android; contact: abybijo1978@gmail.com)",
         )
         conn.connectTimeout = 15000
         conn.readTimeout = 30000

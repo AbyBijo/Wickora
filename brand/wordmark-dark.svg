@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img" aria-label="Wickora wordmark, dark">
+  <rect width="1200" height="360" fill="#101012"/>
+  <circle cx="180" cy="180" r="130" fill="#F2F2F0"/>
+  <text x="180" y="238" text-anchor="middle" font-family="Lora, Georgia, 'Times New Roman', serif" font-size="170" font-weight="700" fill="#101012">W</text>
+  <text x="360" y="215" font-family="Lora, Georgia, 'Times New Roman', serif" font-size="150" font-weight="700" fill="#F2F2F0">Wickora</text>
+  <text x="366" y="285" font-family="Inter, Roboto, Helvetica, Arial, sans-serif" font-size="34" letter-spacing="6" fill="#9A9A98">YOUR WIKIPEDIA, REBUILT TO READ</text>
+</svg>

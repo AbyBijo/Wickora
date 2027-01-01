@@ -58,5 +58,6 @@ reel-reference/
 # Binary assets are restored from assets-bundle.tar.gz.b64 by
 # tools/unpack_assets.sh (CI runs it after checkout).
 assets/fonts/*.ttf
+assets/logos/*.png
 android/app/src/main/res/mipmap-*/ic_launcher*.png
 android/app/src/main/res/drawable-xxxhdpi/ic_launcher_foreground.png

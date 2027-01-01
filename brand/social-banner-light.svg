@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 900" role="img" aria-label="Wickora social banner">
+  <rect width="1600" height="900" fill="#FFFFFF"/>
+  <circle cx="800" cy="330" r="150" fill="#0A0A0A"/>
+  <text x="800" y="398" text-anchor="middle" font-family="Lora, Georgia, serif" font-size="196" font-weight="700" fill="#FFFFFF">W</text>
+  <text x="800" y="640" text-anchor="middle" font-family="Lora, Georgia, serif" font-size="130" font-weight="700" fill="#121212">Wickora</text>
+  <text x="800" y="725" text-anchor="middle" font-family="Inter, Roboto, Helvetica, Arial, sans-serif" font-size="42" fill="#6E6E6E">This is your Wikipedia. Rebuilt in a way you actually want to read.</text>
+</svg>

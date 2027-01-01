@@ -1,7 +1,7 @@
 name: wickora
-description: "Wickora — a calm Wikipedia reader for Android."
+description: "Wickora — your Wikipedia, rebuilt in a way you actually want to read. An independent Wikipedia reader for Android."
 publish_to: "none"
-version: 1.6.11+9
+version: 1.6.15+10
 
 environment:
   sdk: ^3.14.0
@@ -20,6 +20,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/fonts/OFL-extract-0.txt
+    - assets/logos/
   fonts:
     - family: WickoraSerif
       fonts:

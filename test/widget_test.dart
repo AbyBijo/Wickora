@@ -391,8 +391,8 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(hits.first.thumbnail, isNull);
     expect(hits.last.thumbnail, contains('k.jpg'));
     expect(browseCategories.length, 10);
-    expect(changelogEntries.first.$1, '1.6.11');
-    expect(changelogEntries.first.$2, 'Sandpaper');
+    expect(changelogEntries.first.$1, '1.6.15');
+    expect(changelogEntries.first.$2, 'First Light');
     final settings = ReaderSettings.fromJson(
       ReaderSettings(showTabIcons: false).toJson(),
     );
@@ -455,7 +455,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('About'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Version 1.6.11 — Sandpaper'), findsOneWidget);
+    expect(find.text('Version 1.6.15 — First Light'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Changelog'),
       160,
@@ -464,7 +464,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Changelog'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Version 1.6.11 — Sandpaper'), findsWidgets);
+    expect(find.text('Version 1.6.15 — First Light'), findsWidgets);
     expect(find.text('Current'), findsOneWidget);
     for (var i = 0; i < 5; i++) {
       await tester.drag(find.byType(ListView).last, const Offset(0, -700));

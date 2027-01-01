@@ -631,6 +631,17 @@ const browseCategories = <(String, String)>[
 /// Version history shown in About > Changelog, newest first.
 const changelogEntries = <(String, String, String, String)>[
   (
+    '1.6.15',
+    'First Light',
+    '1 Jan 2027',
+    'The initial public release. Wikipedia rebuilt for reading: '
+        'Contents that lands on the exact section, your place kept '
+        'with Continue reading, saved folders and offline articles, '
+        'clean PDF downloads, thirty languages with a per-article '
+        'language pair, text to speech, and text that loads first '
+        'while images follow in the background.',
+  ),
+  (
     '1.6.11',
     'Sandpaper',
     '1 Jan 2027',
@@ -1128,7 +1139,7 @@ class Store {
 /// Central Wikipedia API configuration: hosts, headers, timeouts.
 class WikiApiConfig {
   static const userAgent =
-      'Wickora/1.6.11 (Android; contact: abybijo1978@gmail.com)';
+      'Wickora/1.6.15 (Android; contact: abybijo1978@gmail.com)';
   static const connectTimeout = Duration(seconds: 12);
   static const requestTimeout = Duration(seconds: 15);
   static const responseTimeout = Duration(seconds: 25);
@@ -4072,8 +4083,9 @@ class _SavedPageState extends State<SavedPage> {
 
 // ---------------------------------------------------------------- settings
 
-/// Actual brand glyphs drawn at one size: GitHub Octocat,
-/// Instagram camera, Buy Me a Coffee cup, and @ for email.
+/// Real brand logos (Simple Icons source marks, rendered
+/// black and white) at one size, plus @ for email. The white
+/// variant is used when the theme ink is light (dark theme).
 class _BrandIcon extends StatelessWidget {
   const _BrandIcon(this.kind, this.color);
   final String kind; // github | instagram | coffee | email
@@ -4081,94 +4093,32 @@ class _BrandIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (kind == 'email') {
-      return Text(
-        '@',
-        style: TextStyle(
-          fontSize: 30,
-          height: 1,
-          fontWeight: FontWeight.w700,
-          color: color,
+      return SizedBox(
+        width: 30,
+        height: 30,
+        child: Center(
+          child: Text(
+            '@',
+            style: TextStyle(
+              fontSize: 30,
+              height: 1,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
         ),
       );
     }
-    return CustomPaint(
-      size: const Size(30, 30),
-      painter: _BrandPainter(kind, color),
+    final assetKind = kind == 'coffee' ? 'buymeacoffee' : kind;
+    final variant = color.computeLuminance() > 0.5 ? 'white' : 'black';
+    return Image.asset(
+      'assets/logos/$assetKind-$variant.png',
+      width: 30,
+      height: 30,
+      fit: BoxFit.contain,
+      semanticLabel: kind,
     );
   }
-}
-
-class _BrandPainter extends CustomPainter {
-  _BrandPainter(this.kind, this.color);
-  final String kind;
-  final Color color;
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = color;
-    final stroke = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4;
-    final w = size.width, h = size.height;
-    switch (kind) {
-      case 'github':
-        // Octocat: round head, pointed ears, sitting body/tail.
-        final path = Path()
-          ..moveTo(w * .22, h * .30)
-          ..lineTo(w * .18, h * .08)
-          ..lineTo(w * .38, h * .18)
-          ..quadraticBezierTo(w * .50, h * .12, w * .62, h * .18)
-          ..lineTo(w * .82, h * .08)
-          ..lineTo(w * .78, h * .30)
-          ..quadraticBezierTo(w * .88, h * .48, w * .80, h * .62)
-          ..quadraticBezierTo(w * .86, h * .82, w * .68, h * .90)
-          ..lineTo(w * .62, h * .78)
-          ..lineTo(w * .56, h * .92)
-          ..lineTo(w * .44, h * .92)
-          ..lineTo(w * .38, h * .78)
-          ..lineTo(w * .32, h * .90)
-          ..quadraticBezierTo(w * .14, h * .82, w * .20, h * .62)
-          ..quadraticBezierTo(w * .12, h * .48, w * .22, h * .30)
-          ..close();
-        canvas.drawPath(path, paint);
-      case 'instagram':
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(w * .08, h * .08, w * .84, h * .84),
-            Radius.circular(w * .26),
-          ),
-          stroke,
-        );
-        canvas.drawCircle(Offset(w / 2, h / 2), w * .20, stroke);
-        canvas.drawCircle(Offset(w * .76, h * .24), 2.2, paint);
-      case 'coffee':
-        final cup = Path()
-          ..moveTo(w * .16, h * .30)
-          ..lineTo(w * .72, h * .30)
-          ..lineTo(w * .66, h * .78)
-          ..quadraticBezierTo(w * .64, h * .88, w * .54, h * .88)
-          ..lineTo(w * .34, h * .88)
-          ..quadraticBezierTo(w * .24, h * .88, w * .22, h * .78)
-          ..close();
-        canvas.drawPath(cup, paint);
-        canvas.drawArc(
-          Rect.fromLTWH(w * .66, h * .36, w * .28, h * .34),
-          -1.2,
-          2.4,
-          false,
-          stroke,
-        );
-        canvas.drawLine(
-          Offset(w * .12, h * .95),
-          Offset(w * .80, h * .95),
-          stroke,
-        );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_BrandPainter old) =>
-      old.kind != kind || old.color != color;
 }
 
 /// Collapsed language picker: a few rows, Show all with a
@@ -4860,7 +4810,7 @@ class _SettingsPageState extends State<SettingsPage> {
           (
             Icons.info_outline,
             'About',
-            'Version 1.6.11 — Sandpaper',
+            'Version 1.6.15 — First Light',
             _aboutContent,
           ),
         ];
@@ -5445,7 +5395,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ),
                               ),
-                              if (version == '1.6.11')
+                              if (version == '1.6.15')
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -5612,38 +5562,46 @@ class _SettingsPageState extends State<SettingsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 72,
-              height: 72,
-              decoration: BoxDecoration(
-                color: p.pill,
-                borderRadius: BorderRadius.circular(18),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                'W',
-                style: TextStyle(
-                  fontFamily: _serif,
-                  fontSize: 42,
-                  fontWeight: FontWeight.w700,
-                  color: p.onPill,
+            Center(
+              child: Container(
+                width: 72,
+                height: 72,
+                decoration: BoxDecoration(
+                  color: p.pill,
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  'W',
+                  style: TextStyle(
+                    fontFamily: _serif,
+                    fontSize: 42,
+                    fontWeight: FontWeight.w700,
+                    color: p.onPill,
+                  ),
                 ),
               ),
             ),
             const SizedBox(height: 14),
-            Text(
-              'Wickora',
-              style: TextStyle(
-                fontFamily: _serif,
-                fontFamilyFallback: _serifFallback,
-                fontSize: 30,
-                fontWeight: FontWeight.w700,
-                color: p.ink,
+            Center(
+              child: Text(
+                'Wickora',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontFamily: _serif,
+                  fontFamilyFallback: _serifFallback,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w700,
+                  color: p.ink,
+                ),
               ),
             ),
-            Text(
-              'Version 1.6.11 — Sandpaper',
-              style: TextStyle(fontSize: 15, color: p.muted),
+            Center(
+              child: Text(
+                'Version 1.6.15 — First Light',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 15, color: p.muted),
+              ),
             ),
             heading(Icons.menu_book_outlined, 'About the application'),
             body(
