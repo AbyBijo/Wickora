@@ -1,6 +1,6 @@
 # Wickora
 
-Current version: **1.6.9 — Bell**.
+Current version: **1.6.10 — Kerosene**.
 
 **Wikipedia, made calm to read.**
 

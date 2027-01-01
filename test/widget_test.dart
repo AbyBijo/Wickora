@@ -355,8 +355,8 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
       ),
     );
     await tester.pump();
-    // Deep heading starts far below the fold.
-    expect(tester.getTopLeft(find.text('Deep target')).dy, greaterThan(2000));
+    // Lazy list: the deep heading is not even built yet.
+    expect(find.text('Deep target'), findsNothing);
     await tester.tap(find.text('Contents'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -364,8 +364,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
       'Deep target',
     );
     await tester.pumpAndSettle();
-    // [0] article heading, [1] contents row, [2] the filter field.
-    await tester.tap(find.text('Deep target').at(1));
+    await tester.tap(find.text('Deep target').first);
     await tester.pumpAndSettle();
     final dy = tester.getTopLeft(find.text('Deep target')).dy;
     expect(dy, greaterThan(0));
@@ -392,8 +391,8 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     expect(hits.first.thumbnail, isNull);
     expect(hits.last.thumbnail, contains('k.jpg'));
     expect(browseCategories.length, 10);
-    expect(changelogEntries.first.$1, '1.6.9');
-    expect(changelogEntries.first.$2, 'Bell');
+    expect(changelogEntries.first.$1, '1.6.10');
+    expect(changelogEntries.first.$2, 'Kerosene');
     final settings = ReaderSettings.fromJson(
       ReaderSettings(showTabIcons: false).toJson(),
     );
@@ -450,7 +449,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('About'));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Version 1.6.9 — Bell'), findsOneWidget);
+    expect(find.text('Version 1.6.10 — Kerosene'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Changelog'),
       160,
@@ -459,7 +458,7 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('Changelog'));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(find.text('Version 1.6.9 — Bell'), findsWidgets);
+    expect(find.text('Version 1.6.10 — Kerosene'), findsWidgets);
     expect(find.text('Current'), findsOneWidget);
     for (var i = 0; i < 5; i++) {
       await tester.drag(find.byType(ListView).last, const Offset(0, -700));
@@ -576,5 +575,103 @@ and <a href="./File:Moon.jpg">a file</a>.</p>
   test('sentence splitting for TTS', () {
     expect(splitSentences('One. Two? Three!'), ['One.', 'Two?', 'Three!']);
     expect(splitSentences(''), isEmpty);
+  });
+
+  testWidgets('fresh dataless start shows onboarding', (tester) async {
+    await tester.pumpWidget(const WickoraApp());
+    for (var i = 0; i < 10 && find.text('Skip').evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 400)),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    expect(
+      find.text(
+        'This is your Wikipedia. Rebuilt in a way you actually '
+        'want to read.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Skip'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('saved offline segmented halves; replay onboarding immediate', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.tap(find.text('Saved').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    final savedSize = tester.getSize(
+      find.byKey(const ValueKey('saved-tab-Saved')),
+    );
+    final offlineSize = tester.getSize(
+      find.byKey(const ValueKey('saved-tab-Offline')),
+    );
+    expect(savedSize.width, offlineSize.width);
+    expect(savedSize.height, greaterThanOrEqualTo(44));
+    // Replay onboarding opens at once from About.
+    await tester.tap(find.text('Settings').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.scrollUntilVisible(
+      find.text('About'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('About'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.scrollUntilVisible(
+      find.text('GitHub'),
+      160,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('GitHub'), findsOneWidget);
+    expect(find.text('Developer Instagram'), findsOneWidget);
+    expect(find.text('Website'), findsOneWidget);
+    expect(find.text('Buy Me a Coffee'), findsOneWidget);
+    for (
+      var i = 0;
+      i < 6 && find.text('Replay onboarding').evaluate().isEmpty;
+      i++
+    ) {
+      await tester.drag(find.byType(ListView).last, const Offset(0, -350));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.ensureVisible(find.text('Replay onboarding'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.drag(find.byType(ListView).last, const Offset(0, -500));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Replay onboarding'));
+    await tester.pumpAndSettle();
+    expect(find.text('Skip'), findsOneWidget);
+    expect(find.text('Next'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('home search back returns to dashboard', (tester) async {
+    await tester.pumpWidget(const WickoraApp(debugSkipOnboarding: true));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 300)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Search Wikipedia').first,
+      'Moon',
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Clear'), findsWidgets);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('Clear'), findsNothing);
+    expect(find.text('Are you sure you want to leave?'), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
   });
 }

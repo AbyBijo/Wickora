@@ -622,6 +622,18 @@ const browseCategories = <(String, String)>[
 /// Version history shown in About > Changelog, newest first.
 const changelogEntries = <(String, String, String, String)>[
   (
+    '1.6.10',
+    'Kerosene',
+    '1 Jan 2027',
+    'Article scrolling rebuilt for speed: long articles now '
+        'build only what is on screen, images decode at reading '
+        'size, and Contents still lands on deep subsections. '
+        'Replay onboarding opens at once, Saved and Offline split '
+        'the width evenly, back clears a Home search, and About '
+        'links to the developer on GitHub, Instagram, the web '
+        'and Buy Me a Coffee.',
+  ),
+  (
     '1.6.9',
     'Bell',
     '1 Jan 2027',
@@ -1092,7 +1104,7 @@ class Store {
 /// Central Wikipedia API configuration: hosts, headers, timeouts.
 class WikiApiConfig {
   static const userAgent =
-      'Wickora/1.6.9 (Android; contact: abybijo1978@gmail.com)';
+      'Wickora/1.6.10 (Android; contact: abybijo1978@gmail.com)';
   static const connectTimeout = Duration(seconds: 12);
   static const requestTimeout = Duration(seconds: 15);
   static const responseTimeout = Duration(seconds: 25);
@@ -1680,6 +1692,7 @@ class _WickoraAppState extends State<WickoraApp> {
   List<String> _history = [];
   Map<String, String> _articleLangMemory = {};
   Timer? _themeTimer;
+  final _homeKey = GlobalKey<_HomePageState>();
 
   String get _effectiveTheme => _settings.autoTheme
       ? themeForHour(
@@ -2144,7 +2157,9 @@ class _WickoraAppState extends State<WickoraApp> {
               canPop: false,
               onPopInvokedWithResult: (didPop, _) {
                 if (didPop) return;
-                if (_tab != 0) {
+                if (_tab == 0 && (_homeKey.currentState?.hasQuery ?? false)) {
+                  _homeKey.currentState!.clearSearch();
+                } else if (_tab != 0) {
                   setState(() => _tab = 0);
                 } else {
                   _confirmLeave();
@@ -2174,6 +2189,7 @@ class _WickoraAppState extends State<WickoraApp> {
                                 curve: Curves.easeOutCubic,
                                 child: [
                                   HomePage(
+                                    key: _homeKey,
                                     pal: p,
                                     lang: _settings.lang,
                                     recent: _recent,
@@ -2447,6 +2463,16 @@ class _HomePageState extends State<HomePage> {
 
   bool get _hasQuery => _searchController.text.trim().isNotEmpty;
 
+  bool get hasQuery => _hasQuery;
+
+  /// System back on Home while searching: clear back to dashboard.
+  void clearSearch() {
+    _searchDebounce?.cancel();
+    _searchController.clear();
+    FocusManager.instance.primaryFocus?.unfocus();
+    _onSearchChanged('');
+  }
+
   @override
   void dispose() {
     _searchDebounce?.cancel();
@@ -2605,6 +2631,10 @@ class _HomePageState extends State<HomePage> {
                           _featured!.thumbnail != null)
                         Image.network(
                           widget.settings.img(_featured!.thumbnail, 'hero'),
+                          cacheWidth:
+                              (MediaQuery.sizeOf(context).width *
+                                      MediaQuery.devicePixelRatioOf(context))
+                                  .round(),
                           height: 190,
                           width: double.infinity,
                           fit: BoxFit.cover,
@@ -2884,7 +2914,15 @@ class _ArticleRow extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: onTap,
+        onTap: () {
+          if (thumbnail != null) {
+            precacheImage(
+              NetworkImage(thumbnail!),
+              context,
+            ).then((_) {}, onError: (_) {});
+          }
+          onTap();
+        },
         splashColor: pal.highlight,
         highlightColor: pal.highlight,
         child: Container(
@@ -2903,6 +2941,10 @@ class _ArticleRow extends StatelessWidget {
                   child: thumbnail != null
                       ? Image.network(
                           thumbnail!,
+                          cacheWidth:
+                              ((compact ? 40 : 56) *
+                                      MediaQuery.devicePixelRatioOf(context))
+                                  .round(),
                           width: compact ? 40 : 56,
                           height: compact ? 40 : 56,
                           fit: BoxFit.cover,
@@ -3540,6 +3582,8 @@ class _SavedPageState extends State<SavedPage> {
                     borderRadius: BorderRadius.circular(12),
                     child: Image.network(
                       a.thumbnail!,
+                      cacheWidth: (220 * MediaQuery.devicePixelRatioOf(context))
+                          .round(),
                       height: 84,
                       width: double.infinity,
                       fit: BoxFit.cover,
@@ -3605,7 +3649,7 @@ class _SavedPageState extends State<SavedPage> {
           child: Row(
             children: [
               Icon(Icons.offline_pin_outlined, size: 24, color: pal.ink),
-              const SizedBox(width: 14),
+              const SizedBox(width: 12),
               Expanded(
                 child: InkWell(
                   onTap: () => widget.onOpenOffline(a),
@@ -3680,22 +3724,48 @@ class _SavedPageState extends State<SavedPage> {
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-              child: Row(
-                children: [
-                  _wordButton(
-                    pal,
-                    'Saved',
-                    () => setState(() => _savedTab = 0),
-                    filled: _savedTab == 0,
-                  ),
-                  const SizedBox(width: 10),
-                  _wordButton(
-                    pal,
-                    'Offline',
-                    () => setState(() => _savedTab = 1),
-                    filled: _savedTab == 1,
-                  ),
-                ],
+              child: Container(
+                height: 56,
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: pal.greyPill,
+                  borderRadius: BorderRadius.circular(28),
+                ),
+                child: Row(
+                  children: [
+                    for (final (index, label) in const [
+                      (0, 'Saved'),
+                      (1, 'Offline'),
+                    ])
+                      Expanded(
+                        child: Material(
+                          key: ValueKey('saved-tab-$label'),
+                          color: _savedTab == index
+                              ? pal.pill
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(24),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(24),
+                            splashColor: pal.highlight,
+                            highlightColor: pal.highlight,
+                            onTap: () => setState(() => _savedTab = index),
+                            child: Center(
+                              child: Text(
+                                label,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: _savedTab == index
+                                      ? pal.onPill
+                                      : pal.ink,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
             if (_savedTab == 1) ..._offlineSection(),
@@ -3703,8 +3773,8 @@ class _SavedPageState extends State<SavedPage> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
                 child: Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     if (openFolder != null)
                       _wordButton(
@@ -3762,7 +3832,7 @@ class _SavedPageState extends State<SavedPage> {
                       highlightColor: pal.greyPill,
                       onTap: () => setState(() => _openFolderId = f.id),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+                        padding: const EdgeInsets.fromLTRB(16, 16, 12, 16),
                         child: Row(
                           children: [
                             Container(
@@ -3779,7 +3849,7 @@ class _SavedPageState extends State<SavedPage> {
                                 color: pal.ink,
                               ),
                             ),
-                            const SizedBox(width: 14),
+                            const SizedBox(width: 12),
                             Expanded(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -4324,16 +4394,16 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           if (icon != null) ...[
             Container(
-              width: 42,
-              height: 42,
+              width: 44,
+              height: 44,
               decoration: BoxDecoration(
                 color: pal.greyPill,
-                borderRadius: BorderRadius.circular(13),
+                borderRadius: BorderRadius.circular(14),
               ),
               alignment: Alignment.center,
               child: Icon(icon, size: 21, color: pal.ink),
             ),
-            const SizedBox(width: 14),
+            const SizedBox(width: 12),
           ],
           Expanded(
             child: Column(
@@ -4398,7 +4468,7 @@ class _SettingsPageState extends State<SettingsPage> {
           highlightColor: pal.greyPill,
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
             child: Row(
               children: [
                 Container(
@@ -4411,7 +4481,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   alignment: Alignment.center,
                   child: Icon(icon, size: 23, color: pal.ink),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -4524,7 +4594,12 @@ class _SettingsPageState extends State<SettingsPage> {
             'Early features, all off by default',
             _experimentalContent,
           ),
-          (Icons.info_outline, 'About', 'Version 1.6.9 — Bell', _aboutContent),
+          (
+            Icons.info_outline,
+            'About',
+            'Version 1.6.10 — Kerosene',
+            _aboutContent,
+          ),
         ];
         return ListView(
           padding: const EdgeInsets.only(bottom: 36),
@@ -5090,7 +5165,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ),
                               ),
-                              if (version == '1.6.9')
+                              if (version == '1.6.10')
                                 Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 10,
@@ -5262,7 +5337,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
             Text(
-              'Version 1.6.9 — Bell',
+              'Version 1.6.10 — Kerosene',
               style: TextStyle(fontSize: 15, color: p.muted),
             ),
             heading(Icons.menu_book_outlined, 'About the application'),
@@ -5298,6 +5373,72 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             heading(Icons.person_outline, 'About the developer'),
             body('Built by Aby Bijo.'),
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 96,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (icon, label, url) in const [
+                    (Icons.code, 'GitHub', 'https://github.com/AbyBijo'),
+                    (
+                      Icons.camera_alt_outlined,
+                      'Developer Instagram',
+                      'https://www.instagram.com/aby_bijo/',
+                    ),
+                    (Icons.language, 'Website', 'https://abybijo.web.app'),
+                    (
+                      Icons.coffee_outlined,
+                      'Buy Me a Coffee',
+                      'https://buymeacoffee.com/AbyBijo',
+                    ),
+                  ]) ...[
+                    Expanded(
+                      child: Material(
+                        color: p.highlight,
+                        borderRadius: BorderRadius.circular(20),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(20),
+                          splashColor: p.greyPill,
+                          highlightColor: p.greyPill,
+                          onTap: () async {
+                            try {
+                              await _channel.invokeMethod('openUrl', {
+                                'url': url,
+                              });
+                            } catch (_) {}
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 16,
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(icon, size: 24, color: p.ink),
+                                const SizedBox(height: 8),
+                                Text(
+                                  label,
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    height: 1.25,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.ink,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (label != 'Buy Me a Coffee') const SizedBox(width: 8),
+                  ],
+                ],
+              ),
+            ),
             heading(Icons.lightbulb_outline, 'Inspiration'),
             body(
               'Inspiration from Mahsa Nasiri, whose Wikipedia '
@@ -5327,7 +5468,15 @@ class _SettingsPageState extends State<SettingsPage> {
           child: _wordButton(
             p,
             'Replay onboarding',
-            () => widget.onSettings((st) => st.onboardingDone = false),
+            () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (routeContext) => OnboardingPage(
+                  pal: pal,
+                  reduceAnimations: s.reduceAnimations,
+                  onDone: () => Navigator.of(routeContext).pop(),
+                ),
+              ),
+            ),
             filled: false,
           ),
         ),
@@ -5615,6 +5764,33 @@ typedef OpenArticle = void Function(
   bool replace,
 });
 
+/// One lazily-built unit of an article: a heading, a paragraph,
+/// or an image. Flattening sections into blocks lets the article
+/// list build only what is near the screen.
+class _ArticleBlock {
+  const _ArticleBlock.heading(this.section)
+    : paragraph = null,
+      image = null,
+      paraIndex = -1,
+      boldLead = false;
+  const _ArticleBlock.para(
+    this.paragraph,
+    this.paraIndex, {
+    this.boldLead = false,
+  }) : section = null,
+       image = null;
+  const _ArticleBlock.image(this.image)
+    : section = null,
+      paragraph = null,
+      paraIndex = -1,
+      boldLead = false;
+  final Section? section;
+  final String? paragraph;
+  final ArticleImage? image;
+  final int paraIndex;
+  final bool boldLead;
+}
+
 class ArticlePage extends StatefulWidget {
   const ArticlePage({
     super.key,
@@ -5672,6 +5848,9 @@ class _ArticlePageState extends State<ArticlePage> {
   String? _error;
   final _scroll = ScrollController();
   final Map<Section, GlobalKey> _keys = {};
+  List<_ArticleBlock> _blocks = [];
+  final Map<Section, int> _blockOfSection = {};
+  double _lastTrackOffset = -999;
   bool _showTextCapsule = false;
   String _selectedText = '';
   String _current = 'Introduction';
@@ -5734,7 +5913,9 @@ class _ArticlePageState extends State<ArticlePage> {
         0.0,
         1.0,
       );
-      if ((p - _progress).abs() > 0.005 && mounted) {
+      if (widget.settings.expProgressBar &&
+          (p - _progress).abs() > 0.005 &&
+          mounted) {
         setState(() => _progress = p);
       }
     }
@@ -5775,10 +5956,33 @@ class _ArticlePageState extends State<ArticlePage> {
     _article = a;
     _sections = a.sections.isNotEmpty ? a.sections : parseSections(a.extract);
     _keys.clear();
+    _blocks = [];
+    _blockOfSection.clear();
+    var paraIndex = 0;
+    void addSection(Section sec) {
+      _keys[sec] = GlobalKey();
+      _blockOfSection[sec] = _blocks.length;
+      _blocks.add(_ArticleBlock.heading(sec));
+      for (final para in sec.paragraphs) {
+        _blocks.add(
+          _ArticleBlock.para(
+            para,
+            paraIndex++,
+            boldLead: sec.level == 1 && para == sec.paragraphs.first,
+          ),
+        );
+      }
+      if (widget.settings.imagesVisible) {
+        for (final image in sec.images) {
+          _blocks.add(_ArticleBlock.image(image));
+        }
+      }
+    }
+
     for (final s in _sections) {
-      _keys[s] = GlobalKey();
+      addSection(s);
       for (final c in s.children) {
-        _keys[c] = GlobalKey();
+        addSection(c);
       }
     }
     if (_sections.isNotEmpty) _current = _sections.first.title;
@@ -5814,6 +6018,11 @@ class _ArticlePageState extends State<ArticlePage> {
   }
 
   void _trackCurrent() {
+    if (!_scroll.hasClients) return;
+    // Scroll guard: tracking every pixel rebuilds the page and
+    // was part of the scroll lag. 32px steps are plenty.
+    if ((_scroll.offset - _lastTrackOffset).abs() < 32) return;
+    _lastTrackOffset = _scroll.offset;
     String? found;
     for (final s in _sections) {
       for (final section in [s, ...s.children]) {
@@ -5830,57 +6039,175 @@ class _ArticlePageState extends State<ArticlePage> {
     }
   }
 
-  /// Scrolls so [section]'s heading sits just below the floating
-  /// controls. The article body builds every section (see build),
-  /// so the heading's GlobalKey always has a context; we still
-  /// retry across frames and correct once after the animation in
-  /// case images changed heights on the way.
+  /// Estimated height of one block, used only to land near a
+  /// heading that the lazy list has not built yet.
+  double _estimateBlock(_ArticleBlock b, double width) {
+    final st = widget.settings;
+    if (b.section != null) {
+      if (b.section!.level <= 1) return 0;
+      return b.section!.level == 2 ? 78 : 62;
+    }
+    if (b.image != null) {
+      final captionLines = b.image!.caption.isEmpty
+          ? 0
+          : (b.image!.caption.length / 42).ceil();
+      return (width - 48) * 0.75 + 22 + captionLines * 19 + 8;
+    }
+    final charsPerLine = 43 / st.textScale;
+    final lines = (b.paragraph!.length / charsPerLine).ceil().clamp(1, 999);
+    return lines * 18.5 * st.textScale * st.lineHeight + 18;
+  }
+
+  double _estimateOffset(Section section, Article a) {
+    final size = MediaQuery.sizeOf(context);
+    final topPad = MediaQuery.paddingOf(context).top;
+    var offset = (widget.settings.imagesVisible && a.thumbnail != null)
+        ? size.height * 0.38
+        : topPad + 84;
+    offset += 6 + (a.title.length / 16).ceil() * 48;
+    if (a.description.isNotEmpty) {
+      offset += 6 + (a.description.length / 38).ceil() * 22;
+    }
+    offset += 18 + 44 + 20; // PDF button block
+    final target = _blockOfSection[section] ?? 0;
+    for (var i = 0; i < target && i < _blocks.length; i++) {
+      offset += _estimateBlock(_blocks[i], size.width);
+    }
+    return offset;
+  }
+
+  /// Two-phase Contents/Find jump. Phase one scrolls to the
+  /// estimated offset so the lazy list builds the heading;
+  /// phase two corrects to the heading's real position.
   Future<void> _jumpTo(Section section) async {
-    if (!mounted) return;
+    if (!mounted || _article == null) return;
     setState(() => _current = section.title);
     final topGap = MediaQuery.of(context).padding.top + 72;
-    for (var attempt = 0; attempt < 30; attempt++) {
-      if (!mounted) return;
+    if (!_scroll.hasClients) return;
+    final estimate = (_estimateOffset(section, _article!) - topGap).clamp(
+      _scroll.position.minScrollExtent,
+      _scroll.position.maxScrollExtent,
+    );
+    if (widget.settings.reduceAnimations) {
+      _scroll.jumpTo(estimate);
+    } else {
+      await _scroll.animateTo(
+        estimate,
+        duration: const Duration(milliseconds: 500),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    for (var attempt = 0; attempt < 16; attempt++) {
+      if (!mounted || !_scroll.hasClients) return;
       final ctx = _keys[section]?.currentContext;
-      if (ctx != null && _scroll.hasClients) {
-        final box = ctx.findRenderObject() as RenderBox?;
-        if (box != null && box.attached) {
-          final dy = box.localToGlobal(Offset.zero).dy;
-          final target = (_scroll.offset + dy - topGap).clamp(
+      final box = ctx?.findRenderObject() as RenderBox?;
+      if (box != null && box.attached) {
+        final dy = box.localToGlobal(Offset.zero).dy;
+        if ((dy - topGap).abs() <= 6) return;
+        _scroll.jumpTo(
+          (_scroll.offset + dy - topGap).clamp(
             _scroll.position.minScrollExtent,
             _scroll.position.maxScrollExtent,
-          );
-          if (widget.settings.reduceAnimations) {
-            _scroll.jumpTo(target);
-          } else {
-            await _scroll.animateTo(
-              target,
-              duration: const Duration(milliseconds: 500),
-              curve: Curves.easeOutCubic,
-            );
-          }
-          // One correction pass: late-loading images above the
-          // heading may have shifted it during the animation.
-          if (!mounted) return;
-          final ctx2 = _keys[section]?.currentContext;
-          final box2 = ctx2?.findRenderObject() as RenderBox?;
-          if (box2 != null && box2.attached && _scroll.hasClients) {
-            final dy2 = box2.localToGlobal(Offset.zero).dy;
-            if ((dy2 - topGap).abs() > 6 &&
-                _scroll.offset < _scroll.position.maxScrollExtent) {
-              _scroll.jumpTo(
-                (_scroll.offset + dy2 - topGap).clamp(
-                  _scroll.position.minScrollExtent,
-                  _scroll.position.maxScrollExtent,
-                ),
-              );
-            }
-          }
-          return;
-        }
+          ),
+        );
+        await WidgetsBinding.instance.endOfFrame;
+        continue;
       }
+      // Heading still unbuilt: step one viewport toward the
+      // estimate side and let the list build more.
+      final dir = estimate >= _scroll.offset ? 1 : -1;
+      _scroll.jumpTo(
+        (_scroll.offset + dir * MediaQuery.sizeOf(context).height * 0.8).clamp(
+          _scroll.position.minScrollExtent,
+          _scroll.position.maxScrollExtent,
+        ),
+      );
       await WidgetsBinding.instance.endOfFrame;
     }
+  }
+
+  Widget _selectionMenu(
+    Article a,
+    BuildContext menuContext,
+    SelectableRegionState state,
+  ) {
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: state.contextMenuAnchors,
+      buttonItems: [
+        ContextMenuButtonItem(
+          label: 'Copy',
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: _selectedText));
+            state.hideToolbar();
+            _toast('Copied');
+          },
+        ),
+        ContextMenuButtonItem(
+          label: 'Copy with source',
+          onPressed: () async {
+            await Clipboard.setData(
+              ClipboardData(
+                text:
+                    '$_selectedText\n\n— ${a.title}, Wikipedia\n'
+                    '${a.url}\nAvailable under CC BY-SA.',
+              ),
+            );
+            state.hideToolbar();
+            _toast('Copied with source');
+          },
+        ),
+        ContextMenuButtonItem(
+          label: 'Select all',
+          onPressed: () => state.selectAll(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBlock(Article a, _ArticleBlock block, Palette pal) {
+    final sec = block.section;
+    if (sec != null) {
+      if (sec.level <= 1) return SizedBox(key: _keys[sec], height: 0);
+      return Padding(
+        key: _keys[sec],
+        padding: EdgeInsets.only(top: sec.level == 2 ? 30 : 24, bottom: 12),
+        child: Text(
+          sec.title,
+          style: TextStyle(
+            fontFamily: _serif,
+            fontFamilyFallback: _serifFallback,
+            fontSize: sec.level == 2 ? 29 : 23,
+            fontWeight: FontWeight.w700,
+            color: pal.ink,
+          ),
+        ),
+      );
+    }
+    if (block.image != null) {
+      return _SectionImage(
+        pal: pal,
+        image: block.image!,
+        settings: widget.settings,
+      );
+    }
+    // Selection is scoped to one paragraph: a SelectionArea over
+    // the whole article made scrolling carry every paragraph.
+    return SelectionArea(
+      onSelectionChanged: (content) => _selectedText = content?.plainText ?? '',
+      contextMenuBuilder: (menuContext, state) =>
+          _selectionMenu(a, menuContext, state),
+      child: _Paragraph(
+        pal: pal,
+        text: block.paragraph!,
+        links: a.links,
+        settings: widget.settings,
+        boldLead: block.boldLead,
+        leadWord: a.title,
+        onLink: (t) => widget.onOpen(t, lang: a.lang),
+        onLinkLongPress: _linkPreview,
+        highlight: _speakingParagraph == block.paraIndex,
+      ),
+    );
   }
 
   Future<void> _platform(String method, [Map<String, dynamic>? args]) async {
@@ -6377,6 +6704,8 @@ class _ArticlePageState extends State<ArticlePage> {
                     borderRadius: BorderRadius.circular(14),
                     child: Image.network(
                       widget.settings.img(a!.thumbnail, 'thumb'),
+                      cacheWidth: (72 * MediaQuery.devicePixelRatioOf(context))
+                          .round(),
                       width: 72,
                       height: 72,
                       fit: BoxFit.cover,
@@ -6562,7 +6891,7 @@ class _ArticlePageState extends State<ArticlePage> {
                         strokeWidth: 2.4,
                       ),
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 12),
                     Text(
                       'Loading article…',
                       style: TextStyle(fontSize: 16, color: pal.muted),
@@ -6577,7 +6906,6 @@ class _ArticlePageState extends State<ArticlePage> {
     }
     final a = _article!;
     final saved = widget.isSaved(a);
-    var paraIndex = 0;
     final focus = widget.settings.expFocusMode;
     final showControls = !focus || _controlsVisible;
     final heroHeight = MediaQuery.of(context).size.height * 0.38;
@@ -6585,170 +6913,133 @@ class _ArticlePageState extends State<ArticlePage> {
       backgroundColor: pal.bg,
       body: Stack(
         children: [
-          SelectionArea(
-            onSelectionChanged: (content) =>
-                _selectedText = content?.plainText ?? '',
-            contextMenuBuilder: (menuContext, state) {
-              return AdaptiveTextSelectionToolbar.buttonItems(
-                anchors: state.contextMenuAnchors,
-                buttonItems: [
-                  ContextMenuButtonItem(
-                    label: 'Copy',
-                    onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(text: _selectedText),
-                      );
-                      state.hideToolbar();
-                      _toast('Copied');
-                    },
-                  ),
-                  ContextMenuButtonItem(
-                    label: 'Copy with source',
-                    onPressed: () async {
-                      await Clipboard.setData(
-                        ClipboardData(
-                          text:
-                              '$_selectedText\n\n— ${a.title}, Wikipedia\n'
-                              '${a.url}\nAvailable under CC BY-SA.',
-                        ),
-                      );
-                      state.hideToolbar();
-                      _toast('Copied with source');
-                    },
-                  ),
-                  ContextMenuButtonItem(
-                    label: 'Select all',
-                    onPressed: () => state.selectAll(),
-                  ),
-                ],
-              );
-            },
-            // SingleChildScrollView + Column builds EVERY section,
-            // so Contents/find jumps always find their heading.
-            // (A lazy SliverList left deep headings unbuilt, their
-            // GlobalKeys context-less, and jumps silently failed.)
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: focus
-                  ? () => setState(() => _controlsVisible = !_controlsVisible)
-                  : null,
-              onHorizontalDragEnd: widget.settings.expSwipeArticles
-                  ? (details) {
-                      final v = details.primaryVelocity ?? 0;
-                      if (v < -350) _swipeArticle(1);
-                      if (v > 350) _swipeArticle(-1);
-                    }
-                  : null,
-              child: SingleChildScrollView(
-                controller: _scroll,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Lead image full-bleed to the top, fading into the page.
-                        if (widget.settings.imagesVisible &&
-                            a.thumbnail != null)
-                          SizedBox(
-                            height: heroHeight,
-                            width: double.infinity,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Image.network(
-                                  widget.settings.img(a.thumbnail, 'hero'),
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, __, ___) =>
-                                      Container(color: pal.greyPill),
+          GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTap: focus
+                ? () => setState(() => _controlsVisible = !_controlsVisible)
+                : null,
+            onHorizontalDragEnd: widget.settings.expSwipeArticles
+                ? (details) {
+                    final v = details.primaryVelocity ?? 0;
+                    if (v < -350) _swipeArticle(1);
+                    if (v > 350) _swipeArticle(-1);
+                  }
+                : null,
+            // Lazy slivers: only blocks near the screen build.
+            // The old eager Column built every paragraph, image
+            // and link recognizer in the article up front, which
+            // is what made long articles scroll like mud.
+            child: CustomScrollView(
+              controller: _scroll,
+              scrollCacheExtent: const ScrollCacheExtent.pixels(1200),
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (widget.settings.imagesVisible && a.thumbnail != null)
+                        SizedBox(
+                          height: heroHeight,
+                          width: double.infinity,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.network(
+                                widget.settings.img(a.thumbnail, 'hero'),
+                                fit: BoxFit.cover,
+                                cacheWidth:
+                                    (MediaQuery.sizeOf(context).width *
+                                            MediaQuery.devicePixelRatioOf(
+                                              context,
+                                            ))
+                                        .round()
+                                        .clamp(320, 1440),
+                                errorBuilder: (_, __, ___) =>
+                                    Container(color: pal.greyPill),
+                              ),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      Colors.black.withValues(alpha: 0.35),
+                                      Colors.transparent,
+                                      pal.bg,
+                                    ],
+                                    stops: const [0, 0.45, 1],
+                                  ),
                                 ),
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topCenter,
-                                      end: Alignment.bottomCenter,
-                                      colors: [
-                                        Colors.black.withValues(alpha: 0.35),
-                                        Colors.transparent,
-                                        pal.bg,
-                                      ],
-                                      stops: const [0, 0.45, 1],
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          height: MediaQuery.of(context).padding.top + 84,
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    a.title,
+                                    style: TextStyle(
+                                      fontFamily: _serif,
+                                      fontFamilyFallback: _serifFallback,
+                                      fontSize: 44,
+                                      height: 1.08,
+                                      fontWeight: FontWeight.w700,
+                                      color: pal.ink,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Tooltip(
+                                  message: _speaking
+                                      ? 'Stop listening'
+                                      : 'Listen to article',
+                                  child: Material(
+                                    color: pal.greyPill,
+                                    shape: const CircleBorder(),
+                                    child: InkWell(
+                                      customBorder: const CircleBorder(),
+                                      onTap: () => _toggleSpeech(a),
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(12),
+                                        child: Icon(
+                                          _speaking
+                                              ? Icons.stop_outlined
+                                              : Icons.volume_up_outlined,
+                                          size: 24,
+                                          color: pal.ink,
+                                        ),
+                                      ),
                                     ),
                                   ),
                                 ),
                               ],
                             ),
-                          )
-                        else
-                          SizedBox(
-                            height: MediaQuery.of(context).padding.top + 84,
-                          ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      a.title,
-                                      style: TextStyle(
-                                        fontFamily: _serif,
-                                        fontFamilyFallback: _serifFallback,
-                                        fontSize: 44,
-                                        height: 1.08,
-                                        fontWeight: FontWeight.w700,
-                                        color: pal.ink,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Tooltip(
-                                    message: _speaking
-                                        ? 'Stop listening'
-                                        : 'Listen to article',
-                                    child: Material(
-                                      color: pal.greyPill,
-                                      shape: const CircleBorder(),
-                                      child: InkWell(
-                                        customBorder: const CircleBorder(),
-                                        onTap: () => _toggleSpeech(a),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(13),
-                                          child: Icon(
-                                            _speaking
-                                                ? Icons.stop_outlined
-                                                : Icons.volume_up_outlined,
-                                            size: 23,
-                                            color: pal.ink,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              if (a.description.isNotEmpty) ...[
-                                const SizedBox(height: 6),
-                                Text(
-                                  a.description,
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: pal.muted,
-                                  ),
+                            if (a.description.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Text(
+                                a.description,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  color: pal.muted,
                                 ),
-                              ],
+                              ),
                             ],
-                          ),
+                          ],
                         ),
-                      ],
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 18, 24, 0),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
                         child: Material(
                           color: pal.ink,
                           borderRadius: BorderRadius.circular(999),
@@ -6757,15 +7048,15 @@ class _ArticlePageState extends State<ArticlePage> {
                             onTap: _savingPdf ? null : _downloadPdf,
                             child: Padding(
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 18,
-                                vertical: 11,
+                                horizontal: 20,
+                                vertical: 12,
                               ),
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
                                   Icon(
                                     Icons.download_outlined,
-                                    size: 18,
+                                    size: 20,
                                     color: pal.bg,
                                   ),
                                   const SizedBox(width: 8),
@@ -6785,104 +7076,35 @@ class _ArticlePageState extends State<ArticlePage> {
                           ),
                         ),
                       ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 20, 24, 130),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          for (final s in _sections) ...[
-                            if (s.level > 1)
-                              Padding(
-                                key: _keys[s],
-                                padding: const EdgeInsets.only(
-                                  top: 30,
-                                  bottom: 12,
-                                ),
-                                child: Text(
-                                  s.title,
-                                  style: TextStyle(
-                                    fontFamily: _serif,
-                                    fontFamilyFallback: _serifFallback,
-                                    fontSize: 29,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.ink,
-                                  ),
-                                ),
-                              )
-                            else
-                              SizedBox(key: _keys[s], height: 0),
-                            for (final para in s.paragraphs)
-                              _Paragraph(
-                                pal: pal,
-                                text: para,
-                                links: a.links,
-                                settings: widget.settings,
-                                boldLead:
-                                    s.level == 1 && para == s.paragraphs.first,
-                                leadWord: a.title,
-                                onLink: (t) => widget.onOpen(t, lang: a.lang),
-                                onLinkLongPress: _linkPreview,
-                                highlight: _speakingParagraph == paraIndex++,
-                              ),
-                            if (widget.settings.imagesVisible)
-                              for (final image in s.images)
-                                _SectionImage(
-                                  pal: pal,
-                                  image: image,
-                                  settings: widget.settings,
-                                ),
-                            for (final c in s.children) ...[
-                              Padding(
-                                key: _keys[c],
-                                padding: const EdgeInsets.only(
-                                  top: 24,
-                                  bottom: 10,
-                                ),
-                                child: Text(
-                                  c.title,
-                                  style: TextStyle(
-                                    fontFamily: _serif,
-                                    fontFamilyFallback: _serifFallback,
-                                    fontSize: 23,
-                                    fontWeight: FontWeight.w700,
-                                    color: pal.ink,
-                                  ),
-                                ),
-                              ),
-                              for (final para in c.paragraphs)
-                                _Paragraph(
-                                  pal: pal,
-                                  text: para,
-                                  links: a.links,
-                                  settings: widget.settings,
-                                  onLink: (t) => widget.onOpen(t, lang: a.lang),
-                                  onLinkLongPress: _linkPreview,
-                                  highlight: _speakingParagraph == paraIndex++,
-                                ),
-                              if (widget.settings.imagesVisible)
-                                for (final image in c.images)
-                                  _SectionImage(
-                                    pal: pal,
-                                    image: image,
-                                    settings: widget.settings,
-                                  ),
-                            ],
-                          ],
-                          const SizedBox(height: 36),
-                          Divider(color: pal.faint),
-                          const SizedBox(height: 14),
-                          Text(
-                            'From Wikipedia, available under CC BY-SA. '
-                            'Wickora is an independent reader.',
-                            style: TextStyle(fontSize: 13, color: pal.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+                  sliver: SliverList.builder(
+                    itemCount: _blocks.length,
+                    itemBuilder: (context, i) =>
+                        RepaintBoundary(child: _buildBlock(a, _blocks[i], pal)),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 36, 24, 130),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Divider(color: pal.faint),
+                        const SizedBox(height: 16),
+                        Text(
+                          'From Wikipedia, available under CC BY-SA. '
+                          'Wickora is an independent reader.',
+                          style: TextStyle(fontSize: 13, color: pal.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           if (widget.settings.expProgressBar)
@@ -7182,8 +7404,8 @@ class _ArticlePageState extends State<ArticlePage> {
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Icon(icon, color: Colors.white, size: 21),
+          padding: const EdgeInsets.all(12),
+          child: Icon(icon, color: Colors.white, size: 22),
         ),
       ),
     );
@@ -7196,8 +7418,8 @@ class _ArticlePageState extends State<ArticlePage> {
         customBorder: const CircleBorder(),
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Icon(icon, color: pal.ink, size: 21),
+          padding: const EdgeInsets.all(12),
+          child: Icon(icon, color: pal.ink, size: 22),
         ),
       ),
     );
@@ -7213,18 +7435,35 @@ class _SectionImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width - 48;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 22),
+      padding: const EdgeInsets.only(bottom: 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Reserved 4:3 space: the page never jumps when the
+          // image arrives, and decode happens at reading width.
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
-            child: Image.network(
-              settings?.img(image.url, 'section') ?? image.url,
-              width: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+            child: AspectRatio(
+              aspectRatio: 4 / 3,
+              child: Image.network(
+                settings?.img(image.url, 'section') ?? image.url,
+                width: double.infinity,
+                fit: BoxFit.cover,
+                cacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                    .round()
+                    .clamp(320, 1200),
+                loadingBuilder: (_, child, progress) =>
+                    progress == null ? child : Container(color: pal.greyPill),
+                errorBuilder: (_, __, ___) => Container(
+                  color: pal.greyPill,
+                  child: Icon(
+                    Icons.image_not_supported_outlined,
+                    color: pal.muted,
+                  ),
+                ),
+              ),
             ),
           ),
           if (image.caption.isNotEmpty) ...[
@@ -7240,7 +7479,6 @@ class _SectionImage extends StatelessWidget {
   }
 }
 
-/// Link recognizer supporting tap and long-press preview.
 class _LinkRecognizer extends TapGestureRecognizer {
   _LinkRecognizer({required VoidCallback onTap, required this.onLongPress}) {
     this.onTap = onTap;
@@ -7315,44 +7553,44 @@ class _Paragraph extends StatelessWidget {
       color: pal.ink,
       fontFamilyFallback: settings.bodySerif ? _serifFallback : _sansFallback,
     );
-    // Longest link titles first so multi-word links win.
-    final sorted = [...links]..sort((a, b) => b.length.compareTo(a.length));
+    // Longest link titles first so multi-word links win. The
+    // sorted/lowercased link list is cached per article; the old
+    // scan re-lowercased every link for every paragraph and
+    // copied the remaining text on each hit.
+    final prepared = _preparedLinks(links);
     final spans = <InlineSpan>[];
-    var rest = text;
-    var first = true;
-    while (rest.isNotEmpty) {
+    final lower = text.toLowerCase();
+    var pos = 0;
+    bool boundary(int at, int len) {
+      final beforeOk = at == 0 || !_isLetter(text[at - 1]);
+      final end = at + len;
+      final afterOk = end >= text.length || !_isLetter(text[end]);
+      return beforeOk && afterOk;
+    }
+
+    while (pos < text.length) {
       String? hit;
       var hitAt = -1;
-      for (final link in sorted) {
-        if (link.length < 3) continue;
-        final at = rest.toLowerCase().indexOf(link.toLowerCase());
+      for (final (link, linkLower) in prepared) {
+        var at = lower.indexOf(linkLower, pos);
+        while (at >= 0 && !boundary(at, link.length)) {
+          at = lower.indexOf(linkLower, at + 1);
+        }
         if (at >= 0 && (hitAt < 0 || at < hitAt)) {
-          // Require word-ish boundaries.
-          final beforeOk =
-              at == 0 || !RegExp(r'[A-Za-z]').hasMatch(rest[at - 1]);
-          final end = at + link.length;
-          final afterOk =
-              end >= rest.length || !RegExp(r'[A-Za-z]').hasMatch(rest[end]);
-          if (beforeOk && afterOk) {
-            hit = link;
-            hitAt = at;
-            if (at == 0) break;
-          }
+          hit = link;
+          hitAt = at;
+          if (at == pos) break;
         }
       }
       if (hit == null || hitAt < 0) {
-        spans.add(TextSpan(text: rest, style: _maybeBold(base, first)));
+        spans.add(TextSpan(text: text.substring(pos), style: base));
         break;
       }
-      if (hitAt > 0) {
-        spans.add(
-          TextSpan(
-            text: rest.substring(0, hitAt),
-            style: _maybeBold(base, first),
-          ),
-        );
+      if (hitAt > pos) {
+        spans.add(TextSpan(text: text.substring(pos, hitAt), style: base));
       }
-      final shown = rest.substring(hitAt, hitAt + hit.length);
+      final shown = text.substring(hitAt, hitAt + hit.length);
+      final target = hit;
       spans.add(
         TextSpan(
           text: shown,
@@ -7364,14 +7602,14 @@ class _Paragraph extends StatelessWidget {
             decorationThickness: 1.1,
           ),
           recognizer: _LinkRecognizer(
-            onTap: () => onLink(hit!),
-            onLongPress: () => onLinkLongPress?.call(hit!),
+            onTap: () => onLink(target),
+            onLongPress: () => onLinkLongPress?.call(target),
           ),
         ),
       );
-      rest = rest.substring(hitAt + hit.length);
-      first = false;
+      pos = hitAt + hit.length;
     }
+    if (spans.isEmpty) spans.add(TextSpan(text: text, style: base));
     return Container(
       margin: const EdgeInsets.only(bottom: 18),
       padding: highlight
@@ -7394,13 +7632,22 @@ class _Paragraph extends StatelessWidget {
     );
   }
 
-  TextStyle _maybeBold(TextStyle base, bool first) {
-    if (boldLead && first && leadWord != null) {
-      // Bold lead handled by caller text starting with "The <Title>";
-      // keep simple: no-op beyond base to avoid splitting spans.
-      return base;
-    }
-    return base;
+  static final _linkCache = Expando<List<(String, String)>>();
+
+  static List<(String, String)> _preparedLinks(List<String> links) {
+    final cached = _linkCache[links];
+    if (cached != null) return cached;
+    final prepared = [
+      for (final link in links)
+        if (link.length >= 3) (link, link.toLowerCase()),
+    ]..sort((a, b) => b.$1.length.compareTo(a.$1.length));
+    _linkCache[links] = prepared;
+    return prepared;
+  }
+
+  static bool _isLetter(String ch) {
+    final c = ch.codeUnitAt(0);
+    return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
   }
 }
 
@@ -7588,7 +7835,10 @@ class _ContentsSheetState extends State<_ContentsSheet> {
                 borderRadius: BorderRadius.circular(12),
                 child: widget.article.thumbnail != null
                     ? Image.network(
-                        widget.article.thumbnail!,
+                        sizedImageUrl(widget.article.thumbnail, 160),
+                        cacheWidth:
+                            (52 * MediaQuery.devicePixelRatioOf(context))
+                                .round(),
                         width: 52,
                         height: 52,
                         fit: BoxFit.cover,
