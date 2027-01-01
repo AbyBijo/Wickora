@@ -9,13 +9,15 @@ on the action that matters most — **Contents**.
 
 > Wickora is an independent app. It is not affiliated with, endorsed by, or
 > connected to Wikipedia or the Wikimedia Foundation. Article content is
-> fetched live from Wikipedia and remains available under the
+> fetched live from Wikipedia through its official app API
+(page summary + mobile-html) and remains available under the
 > [Creative Commons Attribution-ShareAlike licence (CC BY-SA)](https://creativecommons.org/licenses/by-sa/4.0/);
 > every article screen links back to its source on Wikipedia.
 
 ## Features
 
-- **Home** — featured article, most read today, and a random article.
+- **Home** — search right on Home, featured article, most read today,
+  and a random article.
 - **Search** — live Wikipedia search with plain, uncluttered results.
 - **Article reader** — the lead image runs full-bleed to the top of the
   screen with the buttons floating on it; a large serif title; bigger body
@@ -27,8 +29,11 @@ on the action that matters most — **Contents**.
   thumb reach.
 - **Saved** — save articles to read offline. Saved articles stay on the
   phone; there is no account and no cloud.
-- **Settings** — light, sepia and dark reading themes, text size, and
-  English or Malayalam Wikipedia.
+- **Download PDF** — any article as a clean A4 PDF in
+  Downloads/Wickora: full text, every image with its caption, no
+  watermark. Image quality (Standard / High) lives in Settings.
+- **Settings** — light, sepia and dark reading themes, text size,
+  English or Malayalam Wikipedia, and download options.
 
 ## Design credit
 
@@ -75,5 +80,6 @@ fails on purpose rather than silently using the debug key. See
 - `android/` — Android shell; a small platform channel provides the
   app-private files directory, opening URLs, and sharing text.
 - `docs/design-reference.md` — the design principles the UI follows.
-- `.github/workflows/ci.yml` — signed CI builds, one artifact per APK.
+- `.github/workflows/ci.yml` — signed CI builds, arm64-v8a artifact only.
+  Full all-ABI builds happen in the release workflow.
 - `.github/workflows/release.yml` — tag-driven GitHub Release pipeline.

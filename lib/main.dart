@@ -20,6 +20,19 @@ void main() => runApp(const WickoraApp());
 
 // ---------------------------------------------------------------- models
 
+class ArticleImage {
+  const ArticleImage(this.url, [this.caption = '']);
+  final String url;
+  final String caption;
+
+  Map<String, dynamic> toJson() => {'url': url, 'caption': caption};
+
+  factory ArticleImage.fromJson(Map<String, dynamic> j) => ArticleImage(
+    (j['url'] as String?) ?? '',
+    (j['caption'] as String?) ?? '',
+  );
+}
+
 class Article {
   Article({
     required this.title,
@@ -28,6 +41,8 @@ class Article {
     this.extract = '',
     this.thumbnail,
     this.links = const [],
+    this.images = const [],
+    this.sections = const [],
     this.savedAt,
   });
 
@@ -37,6 +52,14 @@ class Article {
   final String extract;
   final String? thumbnail;
   final List<String> links;
+
+  /// Every in-article image (also attached to its [Section]).
+  final List<ArticleImage> images;
+
+  /// Parsed body, when fetched from mobile-html. Empty for feed
+  /// stubs and for articles saved by older versions, which fall
+  /// back to parsing [extract].
+  final List<Section> sections;
   final int? savedAt;
 
   String get url =>
@@ -50,6 +73,8 @@ class Article {
     'extract': extract,
     'thumbnail': thumbnail,
     'links': links,
+    'images': images.map((i) => i.toJson()).toList(),
+    'sections': sections.map((s) => s.toJson()).toList(),
     'savedAt': savedAt,
   };
 
@@ -60,6 +85,13 @@ class Article {
     extract: (j['extract'] as String?) ?? '',
     thumbnail: j['thumbnail'] as String?,
     links: ((j['links'] as List?) ?? const []).cast<String>(),
+    images: ((j['images'] as List?) ?? const [])
+        .map((e) => ArticleImage.fromJson(e as Map<String, dynamic>))
+        .where((i) => i.url.isNotEmpty)
+        .toList(),
+    sections: ((j['sections'] as List?) ?? const [])
+        .map((e) => Section.fromJson(e as Map<String, dynamic>))
+        .toList(),
     savedAt: j['savedAt'] as int?,
   );
 
@@ -70,19 +102,51 @@ class Article {
     extract: extract,
     thumbnail: thumbnail,
     links: links,
+    images: images,
+    sections: sections,
     savedAt: savedAt ?? this.savedAt,
   );
 }
 
 class Section {
-  Section(this.title, this.level, this.paragraphs);
+  Section(
+    this.title,
+    this.level,
+    this.paragraphs, {
+    List<ArticleImage>? images,
+    List<Section>? children,
+  }) : images = images ?? [],
+       children = children ?? [];
   final String title;
   final int level; // 1 = introduction, 2 = section, 3 = subsection
   final List<String> paragraphs;
-  final List<Section> children = [];
+  final List<ArticleImage> images;
+  final List<Section> children;
+
+  Map<String, dynamic> toJson() => {
+    'title': title,
+    'level': level,
+    'paragraphs': paragraphs,
+    'images': images.map((i) => i.toJson()).toList(),
+    'children': children.map((c) => c.toJson()).toList(),
+  };
+
+  factory Section.fromJson(Map<String, dynamic> j) => Section(
+    (j['title'] as String?) ?? '',
+    (j['level'] as num?)?.toInt() ?? 2,
+    ((j['paragraphs'] as List?) ?? const []).cast<String>(),
+    images: ((j['images'] as List?) ?? const [])
+        .map((e) => ArticleImage.fromJson(e as Map<String, dynamic>))
+        .where((i) => i.url.isNotEmpty)
+        .toList(),
+    children: ((j['children'] as List?) ?? const [])
+        .map((e) => Section.fromJson(e as Map<String, dynamic>))
+        .toList(),
+  );
 }
 
 /// Parse Wikipedia plain-text extract (exsectionformat=wiki) into sections.
+/// Kept as the fallback for articles saved before mobile-html parsing.
 List<Section> parseSections(String extract) {
   final roots = <Section>[];
   var current = Section('Introduction', 1, []);
@@ -113,6 +177,260 @@ List<Section> parseSections(String extract) {
     (s) => s.level == 1 && s.paragraphs.isEmpty && roots.length > 1,
   );
   return roots;
+}
+
+// ------------------------------------------------------- mobile-html parse
+
+class MobileHtmlResult {
+  MobileHtmlResult(this.sections, this.links, this.images);
+  final List<Section> sections;
+
+  /// Exact internal link targets, in first-seen order.
+  final List<String> links;
+  final List<ArticleImage> images;
+}
+
+String decodeHtmlEntities(String text) {
+  var out = text
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&apos;', "'")
+      .replaceAll('&#39;', "'")
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&mdash;', '—')
+      .replaceAll('&ndash;', '–')
+      .replaceAll('&hellip;', '…')
+      .replaceAll('&rsquo;', '’')
+      .replaceAll('&lsquo;', '‘')
+      .replaceAll('&rdquo;', '”')
+      .replaceAll('&ldquo;', '“');
+  out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'), (m) {
+    final code = int.tryParse(m.group(1)!, radix: 16);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1)!);
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  return out.replaceAll('&amp;', '&');
+}
+
+String _htmlToText(String html) {
+  var text = html
+      .replaceAll(
+        RegExp(
+          r'<sup[^>]*class="[^"]*reference[^"]*"[^>]*>.*?</sup>',
+          dotAll: true,
+        ),
+        '',
+      )
+      .replaceAll(RegExp(r'<[^>]+>'), ' ');
+  text = decodeHtmlEntities(text);
+  return text.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+String? _attr(String tag, String name) {
+  final m = RegExp(
+    '$name\\s*=\\s*"([^"]*)"',
+    caseSensitive: false,
+  ).firstMatch(tag);
+  if (m != null) return decodeHtmlEntities(m.group(1)!);
+  final single = RegExp(
+    "$name\\s*=\\s*'([^']*)'",
+    caseSensitive: false,
+  ).firstMatch(tag);
+  return single == null ? null : decodeHtmlEntities(single.group(1)!);
+}
+
+String _fixImageUrl(String url) {
+  var out = url.trim();
+  if (out.startsWith('//')) out = 'https:$out';
+  return out;
+}
+
+/// Pick the srcset candidate nearest the 800–1024px reading band.
+String _pickSrcset(String? srcset, String? src) {
+  if (srcset != null && srcset.trim().isNotEmpty) {
+    final candidates = <(int, String)>[];
+    for (final part in srcset.split(',')) {
+      final bits = part.trim().split(RegExp(r'\s+'));
+      if (bits.isEmpty || bits.first.isEmpty) continue;
+      var width = 0;
+      if (bits.length > 1) {
+        final w = RegExp(r'^(\d+)w$').firstMatch(bits[1]);
+        final x = RegExp(r'^([\d.]+)x$').firstMatch(bits[1]);
+        if (w != null) width = int.parse(w.group(1)!);
+        if (x != null) width = (double.parse(x.group(1)!) * 400).round();
+      }
+      candidates.add((width, bits.first));
+    }
+    if (candidates.isNotEmpty) {
+      candidates.sort((a, b) => a.$1.compareTo(b.$1));
+      for (final c in candidates) {
+        if (c.$1 >= 800) return _fixImageUrl(c.$2);
+      }
+      return _fixImageUrl(candidates.last.$2);
+    }
+  }
+  return _fixImageUrl(src ?? '');
+}
+
+const _skipNamespaces = {
+  'file',
+  'image',
+  'category',
+  'special',
+  'help',
+  'wikipedia',
+  'template',
+  'talk',
+  'portal',
+  'mediawiki',
+  'module',
+  'draft',
+  'user',
+};
+
+/// Parse the official app endpoint `page/mobile-html` into native
+/// sections, exact links, and captioned images. Pure string parsing;
+/// no third-party dependency.
+MobileHtmlResult parseMobileHtml(String html) {
+  var body = html;
+  // Drop chrome that is not article body.
+  for (final tag in ['head', 'script', 'style', 'nav', 'header', 'footer']) {
+    body = body.replaceAll(
+      RegExp('<$tag\\b[^>]*>.*?</$tag>', dotAll: true, caseSensitive: false),
+      ' ',
+    );
+  }
+  body = body.replaceAll(
+    RegExp(
+      r'<span[^>]*class="[^"]*mw-editsection[^"]*"[^>]*>.*?</span>',
+      dotAll: true,
+    ),
+    ' ',
+  );
+
+  // Exact internal links, in order, deduplicated.
+  final links = <String>[];
+  final seenLinks = <String>{};
+  for (final m in RegExp(
+    r'<a\b[^>]*>',
+    caseSensitive: false,
+  ).allMatches(body)) {
+    final href = _attr(m.group(0)!, 'href');
+    if (href == null) continue;
+    String? target;
+    if (href.startsWith('./')) {
+      target = href.substring(2);
+    } else if (href.startsWith('/wiki/')) {
+      target = href.substring(6);
+    }
+    if (target == null || target.isEmpty) continue;
+    target = target.split('#').first.split('?').first;
+    if (target.isEmpty) continue;
+    try {
+      target = Uri.decodeComponent(target);
+    } catch (_) {}
+    target = target!.replaceAll('_', ' ').trim();
+    final colon = target.indexOf(':');
+    if (colon > 0 &&
+        _skipNamespaces.contains(target.substring(0, colon).toLowerCase())) {
+      continue;
+    }
+    if (seenLinks.add(target.toLowerCase())) links.add(target);
+  }
+
+  final roots = <Section>[];
+  var current = Section('Introduction', 1, []);
+  roots.add(current);
+  Section? lastTop;
+  final images = <ArticleImage>[];
+  final seenImages = <String>{};
+
+  void addImage(String url, String caption) {
+    if (url.isEmpty || !seenImages.add(url)) return;
+    final image = ArticleImage(url, caption);
+    current.images.add(image);
+    images.add(image);
+  }
+
+  // Walk headings, paragraphs, list items and figures in document order.
+  final token = RegExp(
+    r'<(h2|h3|p|li|figure)\b[^>]*>(.*?)</\1>',
+    dotAll: true,
+    caseSensitive: false,
+  );
+  for (final m in token.allMatches(body)) {
+    final kind = m.group(1)!.toLowerCase();
+    final inner = m.group(2)!;
+    switch (kind) {
+      case 'h2':
+      case 'h3':
+        final title = _htmlToText(inner);
+        if (title.isEmpty) break;
+        final level = kind == 'h2' ? 2 : 3;
+        final sec = Section(title, level, []);
+        if (level == 2) {
+          roots.add(sec);
+          lastTop = sec;
+        } else if (lastTop != null) {
+          lastTop.children.add(sec);
+        } else {
+          roots.add(sec);
+        }
+        current = sec;
+      case 'figure':
+        final imgTag = RegExp(
+          r'<img\b[^>]*>',
+          caseSensitive: false,
+        ).firstMatch(inner)?.group(0);
+        if (imgTag == null) break;
+        final width = int.tryParse(_attr(imgTag, 'width') ?? '') ?? 0;
+        if (width > 0 && width < 60) break; // icon, not a photo
+        final url = _pickSrcset(
+          _attr(imgTag, 'srcset'),
+          _attr(imgTag, 'src') ?? _attr(imgTag, 'data-src'),
+        );
+        final captionHtml = RegExp(
+          r'<figcaption\b[^>]*>(.*?)</figcaption>',
+          dotAll: true,
+          caseSensitive: false,
+        ).firstMatch(inner)?.group(1);
+        addImage(url, captionHtml == null ? '' : _htmlToText(captionHtml));
+      case 'p':
+      case 'li':
+        // A paragraph that only wraps an image still carries that image.
+        for (final img in RegExp(
+          r'<img\b[^>]*>',
+          caseSensitive: false,
+        ).allMatches(inner)) {
+          final tag = img.group(0)!;
+          final width = int.tryParse(_attr(tag, 'width') ?? '') ?? 0;
+          if (width >= 120) {
+            addImage(
+              _pickSrcset(
+                _attr(tag, 'srcset'),
+                _attr(tag, 'src') ?? _attr(tag, 'data-src'),
+              ),
+              '',
+            );
+          }
+        }
+        final text = _htmlToText(inner);
+        if (text.length < 2) break;
+        current.paragraphs.add(kind == 'li' ? '• $text' : text);
+    }
+  }
+  roots.removeWhere(
+    (s) =>
+        s.level == 1 &&
+        s.paragraphs.isEmpty &&
+        s.images.isEmpty &&
+        roots.length > 1,
+  );
+  return MobileHtmlResult(roots, links, images);
 }
 
 class SearchHit {
@@ -167,25 +485,62 @@ class Store {
 
 class WikiApi {
   static final _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..userAgent = 'Wickora/1.0 (Android; contact: abybijo1978@gmail.com)';
+    ..connectionTimeout = const Duration(seconds: 20)
+    ..idleTimeout = const Duration(seconds: 30)
+    ..userAgent = 'Wickora/1.0.1 (Android; contact: abybijo1978@gmail.com)';
 
-  static Future<dynamic> _getJson(Uri uri) async {
-    final req = await _client.getUrl(uri);
-    req.headers.set(HttpHeaders.acceptHeader, 'application/json');
-    final res = await req.close();
-    final body = await res.transform(utf8.decoder).join();
-    if (res.statusCode != 200) {
-      throw HttpException('Wikipedia returned ${res.statusCode}');
+  /// One retry on any failure; generous timeouts for slow networks.
+  static Future<String> _getText(Uri uri, {String accept = '*/*'}) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final req = await _client
+            .getUrl(uri)
+            .timeout(const Duration(seconds: 25));
+        req.headers.set(HttpHeaders.acceptHeader, accept);
+        final res = await req.close().timeout(const Duration(seconds: 40));
+        final body = await res
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 40));
+        if (res.statusCode == 404) {
+          throw const HttpException('Article not found (404)');
+        }
+        if (res.statusCode != 200) {
+          throw HttpException('Wikipedia returned ${res.statusCode}');
+        }
+        return body;
+      } catch (e) {
+        lastError = e;
+        if (e is HttpException && e.message.contains('404')) rethrow;
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 700));
+        }
+      }
     }
-    return jsonDecode(body);
+    throw lastError ?? const HttpException('Could not reach Wikipedia');
   }
+
+  static Future<dynamic> _getJson(Uri uri) async =>
+      jsonDecode(await _getText(uri, accept: 'application/json'));
 
   static Uri _api(String lang, Map<String, String> params) => Uri.https(
     '$lang.wikipedia.org',
     '/w/api.php',
     {'format': 'json', 'formatversion': '2', ...params},
   );
+
+  static Uri _rest(String lang, String path) =>
+      Uri.https('$lang.wikipedia.org', '/api/rest_v1/$path');
+
+  static String _titlePath(String title) =>
+      Uri.encodeComponent(title.replaceAll(' ', '_'));
+
+  /// Ask Wikimedia for a wider thumbnail than the summary default.
+  static String? _widenThumb(String? url, int width) {
+    if (url == null) return null;
+    return url.replaceFirstMapped(RegExp(r'/(\d+)px-'), (m) => '/${width}px-');
+  }
 
   static Future<List<SearchHit>> search(String lang, String query) async {
     final data = await _getJson(
@@ -200,15 +555,122 @@ class WikiApi {
     final items = ((data['query'] as Map?)?['search'] as List?) ?? const [];
     return items.map((e) {
       final m = e as Map<String, dynamic>;
-      final snippet = (m['snippet'] as String? ?? '')
-          .replaceAll(RegExp(r'<[^>]+>'), '')
-          .replaceAll('&quot;', '"')
-          .replaceAll('&amp;', '&');
+      final snippet = _htmlToText(m['snippet'] as String? ?? '');
       return SearchHit(m['title'] as String, snippet);
     }).toList();
   }
 
+  /// Official Wikipedia app route: page/summary for title, short
+  /// description and lead image; page/mobile-html for the full body
+  /// with exact links and captioned images. Falls back to the plain
+  /// extract API if mobile-html is unavailable.
   static Future<Article> article(String lang, String title) async {
+    final path = _titlePath(title);
+    Map<String, dynamic>? summary;
+    String? html;
+    Object? htmlError;
+    await Future.wait([
+      () async {
+        try {
+          summary = await _getJson(
+            _rest(lang, 'page/summary/$path'),
+          ) as Map<String, dynamic>;
+        } catch (_) {
+          summary = null;
+        }
+      }(),
+      () async {
+        try {
+          html = await _getText(
+            _rest(lang, 'page/mobile-html/$path'),
+            accept: 'text/html',
+          );
+        } catch (e) {
+          htmlError = e;
+        }
+      }(),
+    ]);
+
+    if (html == null) {
+      // Last resort: the pre-1.0.1 extract route.
+      try {
+        return await _articleFromExtract(lang, title);
+      } catch (_) {
+        throw htmlError ?? const HttpException('Could not reach Wikipedia');
+      }
+    }
+
+    final parsed = parseMobileHtml(html!);
+    final titles = summary?['titles'] as Map<String, dynamic>?;
+    final resolvedTitle =
+        (titles?['normalized'] as String?) ??
+        (summary?['title'] as String?) ??
+        title;
+    final description =
+        (summary?['description'] as String?) ??
+        ((summary?['extract'] as String?) ?? '');
+    final thumb =
+        _widenThumb(
+          (summary?['thumbnail'] as Map?)?['source'] as String?,
+          1024,
+        ) ??
+        (parsed.images.isNotEmpty ? parsed.images.first.url : null);
+
+    // The hero already shows the lead image; do not repeat it inline.
+    if (thumb != null) {
+      final heroFile = _imageFileKey(thumb);
+      for (final section in _allSections(parsed.sections)) {
+        section.images.removeWhere((i) => _imageFileKey(i.url) == heroFile);
+      }
+      parsed.images.removeWhere((i) => _imageFileKey(i.url) == heroFile);
+    }
+
+    return Article(
+      title: resolvedTitle,
+      lang: lang,
+      description: description,
+      extract: _sectionsToExtract(parsed.sections),
+      thumbnail: thumb,
+      links: parsed.links,
+      images: parsed.images,
+      sections: parsed.sections,
+    );
+  }
+
+  static Iterable<Section> _allSections(List<Section> roots) sync* {
+    for (final s in roots) {
+      yield s;
+      yield* s.children;
+    }
+  }
+
+  static String _imageFileKey(String url) {
+    var name = url.split('/').last.split('?').first;
+    name = name.replaceFirst(RegExp(r'^\d+px-'), '');
+    return name.toLowerCase();
+  }
+
+  static String _sectionsToExtract(List<Section> roots) {
+    final buf = StringBuffer();
+    void write(Section s) {
+      if (s.level == 2) buf.writeln('== ${s.title} ==');
+      if (s.level >= 3) buf.writeln('=== ${s.title} ===');
+      for (final para in s.paragraphs) {
+        buf.writeln(para);
+        buf.writeln();
+      }
+      for (final c in s.children) {
+        write(c);
+      }
+    }
+
+    for (final s in roots) {
+      write(s);
+    }
+    return buf.toString().trim();
+  }
+
+  static Future<Article> _articleFromExtract(String lang, String title) async {
     final data = await _getJson(
       _api(lang, {
         'action': 'query',
@@ -241,26 +703,37 @@ class WikiApi {
   }
 
   static Future<String> randomTitle(String lang) async {
-    final data = await _getJson(
-      _api(lang, {
-        'action': 'query',
-        'list': 'random',
-        'rnnamespace': '0',
-        'rnlimit': '1',
-      }),
-    ) as Map<String, dynamic>;
-    final items = ((data['query'] as Map?)?['random'] as List?) ?? const [];
-    if (items.isEmpty) throw const HttpException('No random article');
-    return (items.first as Map)['title'] as String;
+    try {
+      final data = await _getJson(
+        _rest(lang, 'page/random/summary'),
+      ) as Map<String, dynamic>;
+      final titles = data['titles'] as Map<String, dynamic>?;
+      final title =
+          (titles?['normalized'] as String?) ?? (data['title'] as String?);
+      if (title != null && title.isNotEmpty) return title;
+      throw const HttpException('No random article');
+    } catch (_) {
+      final data = await _getJson(
+        _api(lang, {
+          'action': 'query',
+          'list': 'random',
+          'rnnamespace': '0',
+          'rnlimit': '1',
+        }),
+      ) as Map<String, dynamic>;
+      final items = ((data['query'] as Map?)?['random'] as List?) ?? const [];
+      if (items.isEmpty) throw const HttpException('No random article');
+      return (items.first as Map)['title'] as String;
+    }
   }
 
   /// Featured + most-read from the REST feed. Returns (featured, mostRead).
   static Future<(Article?, List<Article>)> feed(String lang) async {
     final now = DateTime.now().toUtc();
     String two(int n) => n.toString().padLeft(2, '0');
-    final uri = Uri.https(
-      '$lang.wikipedia.org',
-      '/api/rest_v1/feed/featured/${now.year}/${two(now.month)}/${two(now.day)}',
+    final uri = _rest(
+      lang,
+      'feed/featured/${now.year}/${two(now.month)}/${two(now.day)}',
     );
     final data = await _getJson(uri) as Map<String, dynamic>;
     Article? featured;
@@ -271,7 +744,10 @@ class WikiApi {
         lang: lang,
         description: (tfa['description'] as String?) ?? '',
         extract: (tfa['extract'] as String?) ?? '',
-        thumbnail: (tfa['thumbnail'] as Map?)?['source'] as String?,
+        thumbnail: _widenThumb(
+          (tfa['thumbnail'] as Map?)?['source'] as String?,
+          1024,
+        ),
       );
     }
     final most = <Article>[];
@@ -364,6 +840,7 @@ class _WickoraAppState extends State<WickoraApp> {
   ReadingTheme _theme = ReadingTheme.light;
   double _textScale = 1.0;
   String _lang = 'en';
+  String _pdfQuality = 'standard'; // standard | high
   List<Article> _saved = [];
   List<String> _recent = [];
   int _tab = 0;
@@ -390,6 +867,7 @@ class _WickoraAppState extends State<WickoraApp> {
       );
       _textScale = (settings['textScale'] as num?)?.toDouble() ?? 1.0;
       _lang = (settings['lang'] as String?) ?? 'en';
+      _pdfQuality = (settings['pdfQuality'] as String?) ?? 'standard';
       _saved = ((saved['articles'] as List?) ?? const [])
           .map((e) => Article.fromJson(e as Map<String, dynamic>))
           .toList();
@@ -402,6 +880,7 @@ class _WickoraAppState extends State<WickoraApp> {
         'theme': _theme.name,
         'textScale': _textScale,
         'lang': _lang,
+        'pdfQuality': _pdfQuality,
       }) ??
       Future.value();
 
@@ -451,6 +930,7 @@ class _WickoraAppState extends State<WickoraApp> {
           offline: offline,
           pal: pal,
           textScale: _textScale,
+          pdfQuality: _pdfQuality,
           isSaved: isSaved,
           onToggleSaved: toggleSaved,
           onOpen: openArticle,
@@ -480,6 +960,10 @@ class _WickoraAppState extends State<WickoraApp> {
           surface: p.bg,
         ),
         fontFamilyFallback: _sansFallback,
+        splashColor: p.highlight,
+        highlightColor: p.highlight,
+        focusColor: p.highlight,
+        hoverColor: p.highlight,
         useMaterial3: true,
       ),
       home: Builder(
@@ -490,7 +974,6 @@ class _WickoraAppState extends State<WickoraApp> {
               lang: _lang,
               recent: _recent,
               onOpen: (t) => openArticle(context, t),
-              onSearch: () => setState(() => _tab = 1),
             ),
             SearchPage(
               pal: p,
@@ -519,6 +1002,11 @@ class _WickoraAppState extends State<WickoraApp> {
               }),
               onLang: (l) => setState(() {
                 _lang = l;
+                _persistSettings();
+              }),
+              pdfQuality: _pdfQuality,
+              onPdfQuality: (q) => setState(() {
+                _pdfQuality = q;
                 _persistSettings();
               }),
             ),
@@ -659,13 +1147,11 @@ class HomePage extends StatefulWidget {
     required this.lang,
     required this.recent,
     required this.onOpen,
-    required this.onSearch,
   });
   final Palette pal;
   final String lang;
   final List<String> recent;
   final ValueChanged<String> onOpen;
-  final VoidCallback onSearch;
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -675,6 +1161,61 @@ class _HomePageState extends State<HomePage> {
   List<Article> _most = [];
   String? _error;
   bool _loading = true;
+
+  // Inline search: results appear on Home itself.
+  final _searchController = TextEditingController();
+  Timer? _searchDebounce;
+  List<SearchHit> _hits = [];
+  bool _searching = false;
+  String? _searchError;
+
+  bool get _hasQuery => _searchController.text.trim().isNotEmpty;
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  void _onSearchChanged(String q) {
+    _searchDebounce?.cancel();
+    setState(() {});
+    if (q.trim().isEmpty) {
+      setState(() {
+        _hits = [];
+        _searchError = null;
+        _searching = false;
+      });
+      return;
+    }
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 350),
+      () => _runSearch(q),
+    );
+  }
+
+  Future<void> _runSearch(String q) async {
+    if (q.trim().isEmpty) return;
+    setState(() {
+      _searching = true;
+      _searchError = null;
+    });
+    try {
+      final hits = await WikiApi.search(widget.lang, q.trim());
+      if (!mounted) return;
+      setState(() {
+        _hits = hits;
+        _searching = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _searching = false;
+        _searchError = 'Search could not reach Wikipedia. $e';
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -701,11 +1242,11 @@ class _HomePageState extends State<HomePage> {
         _most = most;
         _loading = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Could not reach Wikipedia. Check your connection.';
+        _error = 'Could not reach Wikipedia. Check your connection.\n$e';
       });
     }
   }
@@ -714,10 +1255,10 @@ class _HomePageState extends State<HomePage> {
     try {
       final title = await WikiApi.randomTitle(widget.lang);
       if (mounted) widget.onOpen(title);
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not reach Wikipedia.')),
+          SnackBar(content: Text('Could not reach Wikipedia. $e')),
         );
       }
     }
@@ -731,30 +1272,75 @@ class _HomePageState extends State<HomePage> {
         _pageHeader(pal, 'Wickora', 'Wikipedia, made calm to read.'),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
-          child: InkWell(
-            onTap: widget.onSearch,
-            borderRadius: BorderRadius.circular(28),
-            child: Container(
-              height: 56,
-              padding: const EdgeInsets.only(left: 22, right: 6),
-              decoration: BoxDecoration(
-                color: pal.greyPill,
-                borderRadius: BorderRadius.circular(28),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Search Wikipedia',
-                      style: TextStyle(fontSize: 16, color: pal.muted),
+          child: Container(
+            height: 56,
+            padding: const EdgeInsets.only(left: 22, right: 6),
+            decoration: BoxDecoration(
+              color: pal.greyPill,
+              borderRadius: BorderRadius.circular(28),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    textInputAction: TextInputAction.search,
+                    onChanged: _onSearchChanged,
+                    onSubmitted: _runSearch,
+                    style: TextStyle(fontSize: 17, color: pal.ink),
+                    decoration: InputDecoration(
+                      border: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      hintText: 'Search Wikipedia',
+                      hintStyle: TextStyle(color: pal.muted),
                     ),
                   ),
-                  _wordButton(pal, 'Search', widget.onSearch),
-                ],
-              ),
+                ),
+                if (_hasQuery)
+                  _wordButton(pal, 'Clear', () {
+                    _searchController.clear();
+                    _onSearchChanged('');
+                  }, filled: false),
+                _wordButton(
+                  pal,
+                  'Search',
+                  () => _runSearch(_searchController.text),
+                ),
+              ],
             ),
           ),
         ),
+        if (_hasQuery) ...[
+          if (_searching)
+            Padding(
+              padding: const EdgeInsets.only(top: 18),
+              child: LinearProgressIndicator(color: pal.ink),
+            ),
+          if (_searchError != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+              child: Text(
+                _searchError!,
+                style: TextStyle(fontSize: 15, color: pal.ink),
+              ),
+            ),
+          if (!_searching && _searchError == null && _hits.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 24, 24, 0),
+              child: Text(
+                'No results yet. Keep typing or tap Search.',
+                style: TextStyle(fontSize: 15, color: pal.muted),
+              ),
+            ),
+          for (final hit in _hits)
+            _ArticleRow(
+              pal: pal,
+              title: hit.title,
+              note: hit.snippet,
+              onTap: () => widget.onOpen(hit.title),
+            ),
+          const SizedBox(height: 12),
+        ],
         if (_loading)
           Padding(
             padding: const EdgeInsets.only(top: 64),
@@ -788,68 +1374,72 @@ class _HomePageState extends State<HomePage> {
             ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: pal.highlight,
-                  borderRadius: BorderRadius.circular(24),
-                ),
+              child: Material(
+                color: pal.highlight,
+                borderRadius: BorderRadius.circular(24),
                 clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (_featured!.thumbnail != null)
-                      Image.network(
-                        _featured!.thumbnail!,
-                        height: 190,
-                        width: double.infinity,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                      ),
-                    Padding(
-                      padding: const EdgeInsets.all(22),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            _featured!.title,
-                            style: TextStyle(
-                              fontFamily: _serif,
-                              fontFamilyFallback: _serifFallback,
-                              fontSize: 34,
-                              fontWeight: FontWeight.w700,
-                              color: pal.ink,
-                            ),
-                          ),
-                          if (_featured!.description.isNotEmpty) ...[
-                            const SizedBox(height: 4),
+                child: InkWell(
+                  onTap: () => widget.onOpen(_featured!.title),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (_featured!.thumbnail != null)
+                        Image.network(
+                          _featured!.thumbnail!,
+                          height: 190,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      Padding(
+                        padding: const EdgeInsets.all(22),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
                             Text(
-                              _featured!.description,
-                              style: TextStyle(fontSize: 15, color: pal.muted),
-                            ),
-                          ],
-                          if (_featured!.extract.isNotEmpty) ...[
-                            const SizedBox(height: 12),
-                            Text(
-                              _featured!.extract,
-                              maxLines: 4,
-                              overflow: TextOverflow.ellipsis,
+                              _featured!.title,
                               style: TextStyle(
-                                fontSize: 16,
-                                height: 1.45,
+                                fontFamily: _serif,
+                                fontFamilyFallback: _serifFallback,
+                                fontSize: 34,
+                                fontWeight: FontWeight.w700,
                                 color: pal.ink,
                               ),
                             ),
+                            if (_featured!.description.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                _featured!.description,
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  color: pal.muted,
+                                ),
+                              ),
+                            ],
+                            if (_featured!.extract.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Text(
+                                _featured!.extract,
+                                maxLines: 4,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  height: 1.45,
+                                  color: pal.ink,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 18),
+                            _wordButton(
+                              pal,
+                              'Read article',
+                              () => widget.onOpen(_featured!.title),
+                            ),
                           ],
-                          const SizedBox(height: 18),
-                          _wordButton(
-                            pal,
-                            'Read article',
-                            () => widget.onOpen(_featured!.title),
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -926,50 +1516,53 @@ class _ArticleRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(24, 14, 24, 14),
-        child: Row(
-          children: [
-            if (thumbnail != null) ...[
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Image.network(
-                  thumbnail!,
-                  width: 56,
-                  height: 56,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => const SizedBox(width: 56),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 14),
+          child: Row(
+            children: [
+              if (thumbnail != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: Image.network(
+                    thumbnail!,
+                    width: 56,
+                    height: 56,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => const SizedBox(width: 56),
+                  ),
+                ),
+                const SizedBox(width: 16),
+              ],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontFamily: _serif,
+                        fontFamilyFallback: _serifFallback,
+                        fontSize: 21,
+                        fontWeight: FontWeight.w700,
+                        color: pal.ink,
+                      ),
+                    ),
+                    if (note.isNotEmpty)
+                      Text(
+                        note,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14, color: pal.muted),
+                      ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 16),
             ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontFamily: _serif,
-                      fontFamilyFallback: _serifFallback,
-                      fontSize: 21,
-                      fontWeight: FontWeight.w700,
-                      color: pal.ink,
-                    ),
-                  ),
-                  if (note.isNotEmpty)
-                    Text(
-                      note,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: pal.muted),
-                    ),
-                ],
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -1027,11 +1620,11 @@ class _SearchPageState extends State<SearchPage> {
         _hits = hits;
         _loading = false;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = 'Search could not reach Wikipedia.';
+        _error = 'Search could not reach Wikipedia. $e';
       });
     }
   }
@@ -1181,7 +1774,7 @@ class SavedPage extends StatelessWidget {
 
 // ---------------------------------------------------------------- settings
 
-class SettingsPage extends StatelessWidget {
+class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.pal,
@@ -1191,6 +1784,8 @@ class SettingsPage extends StatelessWidget {
     required this.onTheme,
     required this.onTextScale,
     required this.onLang,
+    required this.pdfQuality,
+    required this.onPdfQuality,
   });
   final Palette pal;
   final ReadingTheme theme;
@@ -1199,6 +1794,70 @@ class SettingsPage extends StatelessWidget {
   final ValueChanged<ReadingTheme> onTheme;
   final ValueChanged<double> onTextScale;
   final ValueChanged<String> onLang;
+
+  /// standard | high — image width used in downloaded PDFs.
+  final String pdfQuality;
+  final ValueChanged<String> onPdfQuality;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  String _storageStatus = 'Checking…';
+
+  Palette get pal => widget.pal;
+  ReadingTheme get theme => widget.theme;
+  double get textScale => widget.textScale;
+  String get lang => widget.lang;
+  ValueChanged<ReadingTheme> get onTheme => widget.onTheme;
+  ValueChanged<double> get onTextScale => widget.onTextScale;
+  ValueChanged<String> get onLang => widget.onLang;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshStorageStatus();
+  }
+
+  String _statusText(String? status) => switch (status) {
+    'granted' => 'Storage permission granted.',
+    'not_needed' =>
+      'No permission needed on this Android version — PDFs save '
+          'through the system Downloads folder.',
+    'denied' => 'Storage permission denied. PDFs may not save.',
+    _ => 'Storage status unknown.',
+  };
+
+  Future<void> _refreshStorageStatus() async {
+    try {
+      final status = await _channel.invokeMethod<String>(
+        'storagePermissionStatus',
+      );
+      if (mounted) setState(() => _storageStatus = _statusText(status));
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _storageStatus =
+              'PDFs save to Downloads/Wickora through the system '
+              'Downloads folder.',
+        );
+      }
+    }
+  }
+
+  Future<void> _requestStorage() async {
+    try {
+      final status = await _channel.invokeMethod<String>(
+        'requestStoragePermission',
+      );
+      if (mounted) setState(() => _storageStatus = _statusText(status));
+    } catch (_) {
+      if (mounted) {
+        setState(() => _storageStatus = 'Could not request permission here.');
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1303,6 +1962,83 @@ class SettingsPage extends StatelessWidget {
             ],
           ),
         ),
+        label('DOWNLOADS'),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 14),
+          child: Text(
+            'PDF image quality',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+              color: pal.ink,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Wrap(
+            spacing: 12,
+            children: [
+              _wordButton(
+                pal,
+                'Standard',
+                () => widget.onPdfQuality('standard'),
+                filled: widget.pdfQuality == 'standard',
+              ),
+              _wordButton(
+                pal,
+                'High',
+                () => widget.onPdfQuality('high'),
+                filled: widget.pdfQuality == 'high',
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+          child: Text(
+            widget.pdfQuality == 'high'
+                ? 'High uses wider images in PDFs. Bigger files, '
+                      'sharper print.'
+                : 'Standard keeps PDF files smaller with clear images.',
+            style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
+          child: Text(
+            'Download location: Downloads/Wickora',
+            style: TextStyle(fontSize: 16, color: pal.ink),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Storage permission',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: pal.ink,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _storageStatus,
+                style: TextStyle(fontSize: 15, height: 1.45, color: pal.muted),
+              ),
+              const SizedBox(height: 14),
+              _wordButton(
+                pal,
+                'Request storage permission',
+                _requestStorage,
+                filled: false,
+              ),
+            ],
+          ),
+        ),
         label('ABOUT'),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 40),
@@ -1337,6 +2073,7 @@ class ArticlePage extends StatefulWidget {
     this.offline,
     required this.pal,
     required this.textScale,
+    this.pdfQuality = 'standard',
     required this.isSaved,
     required this.onToggleSaved,
     required this.onOpen,
@@ -1348,6 +2085,9 @@ class ArticlePage extends StatefulWidget {
   final Article? offline;
   final Palette pal;
   final double textScale;
+
+  /// standard | high — from Settings > Downloads.
+  final String pdfQuality;
   final bool Function(Article) isSaved;
   final ValueChanged<Article> onToggleSaved;
   final OpenArticle onOpen;
@@ -1385,7 +2125,7 @@ class _ArticlePageState extends State<ArticlePage> {
 
   void _setArticle(Article a) {
     _article = a;
-    _sections = parseSections(a.extract);
+    _sections = a.sections.isNotEmpty ? a.sections : parseSections(a.extract);
     _keys.clear();
     for (final s in _sections) {
       _keys[s.title] = GlobalKey();
@@ -1401,13 +2141,16 @@ class _ArticlePageState extends State<ArticlePage> {
       final a = await WikiApi.article(widget.lang, widget.title);
       if (!mounted) return;
       setState(() => _setArticle(a));
-    } catch (_) {
+    } catch (e) {
       if (!mounted) return;
-      if (widget.offline != null) {
+      if (widget.offline != null &&
+          (widget.offline!.extract.isNotEmpty ||
+              widget.offline!.sections.isNotEmpty)) {
         setState(() => _setArticle(widget.offline!));
       } else {
         setState(
-          () => _error = 'Could not load this article. Check your connection.',
+          () => _error =
+              'Could not load this article. Check your connection.\n\n$e',
         );
       }
     }
@@ -1460,11 +2203,20 @@ class _ArticlePageState extends State<ArticlePage> {
     if (a == null || _savingPdf) return;
     setState(() => _savingPdf = true);
     final sections = <Map<String, dynamic>>[];
+    final imageWidth = widget.pdfQuality == 'high' ? 1600 : 800;
+    String sized(String url) => url.replaceFirstMapped(
+      RegExp(r'/(\d+)px-'),
+      (m) => '/${imageWidth}px-',
+    );
     void add(Section s) {
       sections.add({
         'heading': s.level > 1 ? s.title : '',
         'level': s.level,
         'paragraphs': s.paragraphs,
+        'images': [
+          for (final image in s.images)
+            {'url': sized(image.url), 'caption': image.caption},
+        ],
       });
       for (final c in s.children) {
         add(c);
@@ -1479,7 +2231,8 @@ class _ArticlePageState extends State<ArticlePage> {
         'title': a.title,
         'description': a.description,
         'sourceUrl': a.url,
-        'imageUrl': a.thumbnail ?? '',
+        'imageUrl': a.thumbnail == null ? '' : sized(a.thumbnail!),
+        'imageWidth': imageWidth,
         'sections': sections,
       });
       if (mounted) {
@@ -1737,6 +2490,8 @@ class _ArticlePageState extends State<ArticlePage> {
                           onLink: (t) =>
                               widget.onOpen(context, t, lang: a.lang),
                         ),
+                      for (final image in s.images)
+                        _SectionImage(pal: pal, image: image),
                       for (final c in s.children) ...[
                         Padding(
                           key: _keys[c.title],
@@ -1761,6 +2516,8 @@ class _ArticlePageState extends State<ArticlePage> {
                             onLink: (t) =>
                                 widget.onOpen(context, t, lang: a.lang),
                           ),
+                        for (final image in c.images)
+                          _SectionImage(pal: pal, image: image),
                       ],
                     ],
                     const SizedBox(height: 36),
@@ -1983,6 +2740,41 @@ class _ArticlePageState extends State<ArticlePage> {
           padding: const EdgeInsets.all(10),
           child: Icon(icon, color: pal.ink, size: 21),
         ),
+      ),
+    );
+  }
+}
+
+/// In-article image with its caption, at reading width.
+class _SectionImage extends StatelessWidget {
+  const _SectionImage({required this.pal, required this.image});
+  final Palette pal;
+  final ArticleImage image;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Image.network(
+              image.url,
+              width: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+            ),
+          ),
+          if (image.caption.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              image.caption,
+              style: TextStyle(fontSize: 13.5, height: 1.4, color: pal.muted),
+            ),
+          ],
+        ],
       ),
     );
   }

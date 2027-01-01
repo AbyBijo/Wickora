@@ -1,12 +1,38 @@
 package com.abybijo.wickora
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+
+    private var pendingPermissionResult: MethodChannel.Result? = null
+
+    private fun storageStatus(): String = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> "not_needed"
+        checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED -> "granted"
+        else -> "denied"
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == STORAGE_REQUEST) {
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingPermissionResult?.success(if (granted) "granted" else "denied")
+            pendingPermissionResult = null
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -53,12 +79,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                                        // Download the article as a clean PDF to Downloads/Wickora.
+                    // Download the article as a clean PDF to Downloads/Wickora.
                     "savePdf" -> {
                         val title = call.argument<String>("title").orEmpty()
                         val description = call.argument<String>("description").orEmpty()
                         val sourceUrl = call.argument<String>("sourceUrl").orEmpty()
                         val imageUrl = call.argument<String>("imageUrl").orEmpty()
+                        val imageWidth =
+                            call.argument<Number>("imageWidth")?.toInt() ?: 800
                         @Suppress("UNCHECKED_CAST")
                         val sections =
                             call.argument<List<Map<String, Any?>>>("sections")
@@ -67,7 +95,7 @@ class MainActivity : FlutterActivity() {
                             try {
                                 val name = PdfExporter.export(
                                     this, title, description, sourceUrl,
-                                    imageUrl, sections,
+                                    imageUrl, sections, imageWidth,
                                 )
                                 runOnUiThread { result.success(name) }
                             } catch (e: Exception) {
@@ -78,6 +106,27 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
 
+                    // Settings > Downloads > Storage permission.
+                    "storagePermissionStatus" -> result.success(storageStatus())
+
+                    "requestStoragePermission" -> {
+                        when {
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
+                                result.success("not_needed")
+                            storageStatus() == "granted" ->
+                                result.success("granted")
+                            else -> {
+                                pendingPermissionResult = result
+                                requestPermissions(
+                                    arrayOf(
+                                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                                    ),
+                                    STORAGE_REQUEST,
+                                )
+                            }
+                        }
+                    }
+
                     else -> result.notImplemented()
                 }
             }
@@ -85,5 +134,6 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val CHANNEL = "wickora/platform"
+        private const val STORAGE_REQUEST = 4101
     }
 }

@@ -37,6 +37,7 @@ object PdfExporter {
         sourceUrl: String,
         imageUrl: String,
         sections: List<Map<String, Any?>>,
+        imageWidth: Int = 800,
     ): String {
         val doc = PdfDocument()
         val writer = Writer(doc)
@@ -66,6 +67,11 @@ object PdfExporter {
             textSize = 11.5f
             color = Color.rgb(30, 30, 30)
         }
+        val captionPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC)
+            textSize = 10f
+            color = Color.rgb(105, 105, 105)
+        }
         val sourcePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.SANS_SERIF
             textSize = 9.5f
@@ -78,7 +84,7 @@ object PdfExporter {
         }
 
         if (imageUrl.isNotBlank()) {
-            downloadBitmap(imageUrl)?.let { bmp ->
+            downloadBitmap(sized(imageUrl, imageWidth))?.let { bmp ->
                 val h = (CONTENT_W * bmp.height / bmp.width).coerceAtMost(340f)
                 writer.image(bmp, h, spaceAfter = 16f)
             }
@@ -103,6 +109,22 @@ object PdfExporter {
                     writer.text(text, bodyPaint, 16.5f, spaceAfter = 9f)
                 }
             }
+            // Every section image, decent quality, caption underneath.
+            val images = (section["images"] as? List<*>) ?: emptyList<Any>()
+            for (entry in images) {
+                @Suppress("UNCHECKED_CAST")
+                val image = entry as? Map<String, Any?> ?: continue
+                val url = (image["url"] as? String).orEmpty()
+                if (url.isBlank()) continue
+                val caption = (image["caption"] as? String).orEmpty()
+                val bmp = downloadBitmap(sized(url, imageWidth)) ?: continue
+                val h = (CONTENT_W * bmp.height / bmp.width).coerceAtMost(380f)
+                writer.space(6f)
+                writer.image(bmp, h, spaceAfter = if (caption.isBlank()) 14f else 6f)
+                if (caption.isNotBlank()) {
+                    writer.text(caption, captionPaint, 13.5f, spaceAfter = 14f)
+                }
+            }
         }
 
         writer.space(18f)
@@ -121,11 +143,15 @@ object PdfExporter {
         return fileName
     }
 
+    /** Ask Wikimedia for the width the reader chose in Settings. */
+    private fun sized(url: String, width: Int): String =
+        url.replaceFirst(Regex("/\\d+px-"), "/${width}px-")
+
     private fun downloadBitmap(url: String): Bitmap? = try {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.setRequestProperty(
             "User-Agent",
-            "Wickora/1.0 (Android; contact: abybijo1978@gmail.com)",
+            "Wickora/1.0.1 (Android; contact: abybijo1978@gmail.com)",
         )
         conn.connectTimeout = 15000
         conn.readTimeout = 30000
