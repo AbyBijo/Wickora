@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wickora — This is your Wikipedia. Rebuilt in a way you actually want to read.</title>
+<meta name="description" content="Wickora is a free, open source Wikipedia reader for Android. Contents you can use, your place kept, offline reading, clean PDFs, thirty languages, no account.">
+<meta property="og:title" content="Wickora">
+<meta property="og:description" content="Wikipedia has the answer. Reading it should not feel like work.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="../brand/social-preview-light-v2.png">
+<link rel="icon" href="../brand/app-icon-round.png">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  :root, [data-theme="light"] {
+    --bg:#ffffff; --surface:#f5f5f4; --card:#fafaf9; --ink:#111110; --muted:#6b6b68;
+    --line:#e7e5e0; --pill:#111110; --pill-ink:#ffffff; --shadow:0 24px 60px rgba(0,0,0,.10);
+  }
+  [data-theme="sepia"] {
+    --bg:#f6efe3; --surface:#efe5d2; --card:#fbf6ea; --ink:#2b2118; --muted:#7d6c58;
+    --line:#e2d5bd; --pill:#2b2118; --pill-ink:#f6efe3; --shadow:0 24px 60px rgba(80,60,30,.16);
+  }
+  [data-theme="dark"] {
+    --bg:#0c0c0d; --surface:#171719; --card:#141416; --ink:#f4f4f2; --muted:#a3a3a0;
+    --line:#262628; --pill:#f4f4f2; --pill-ink:#111110; --shadow:0 24px 60px rgba(0,0,0,.55);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme-set]) {
+      --bg:#0c0c0d; --surface:#171719; --card:#141416; --ink:#f4f4f2; --muted:#a3a3a0;
+      --line:#262628; --pill:#f4f4f2; --pill-ink:#111110; --shadow:0 24px 60px rgba(0,0,0,.55);
+    }
+  }
+  html { scroll-behavior:smooth; }
+  body {
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing:antialiased; line-height:1.55;
+    transition:background .35s ease, color .35s ease;
+  }
+  a { color:inherit; }
+  a:focus-visible, button:focus-visible { outline:none; border-color:#9a9a96; box-shadow:0 0 0 2px var(--bg), 0 0 0 4px #9a9a96; }
+  .serif { font-family:Lora, Georgia, "Times New Roman", serif; }
+  .wrap { max-width:1060px; margin:0 auto; padding:0 22px; }
+
+  header {
+    position:sticky; top:0; z-index:10; backdrop-filter:saturate(1.4) blur(14px);
+    background:color-mix(in srgb, var(--bg) 82%, transparent);
+    border-bottom:1px solid var(--line);
+  }
+  .bar { display:flex; align-items:center; gap:12px; padding:12px 0; }
+  .bar img { width:34px; height:34px; border-radius:50%; }
+  .bar .name { font-size:20px; font-weight:700; letter-spacing:-.01em; }
+  .bar nav { margin-left:auto; display:flex; align-items:center; gap:6px; }
+  .bar nav a { text-decoration:none; font-size:14px; font-weight:600; padding:8px 10px; border-radius:999px; border:1px solid transparent; }
+  .bar nav a:hover { background:var(--surface); }
+  .themes { display:flex; background:var(--surface); border:1px solid var(--line); border-radius:999px; padding:3px; margin-left:6px; }
+  .themes button {
+    border:1px solid transparent; background:transparent; color:var(--muted); cursor:pointer;
+    font:inherit; font-size:13px; font-weight:600; padding:5px 11px; border-radius:999px;
+  }
+  .themes button[aria-pressed="true"] { background:var(--pill); color:var(--pill-ink); }
+  @media (max-width:640px){ .bar nav a.hide-s { display:none; } }
+
+  .hero { text-align:center; padding:72px 0 8px; }
+  .hero .kicker { font-size:13px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); }
+  .hero h1 { font-size:clamp(44px, 9vw, 84px); line-height:1.04; letter-spacing:-.02em; margin:16px auto 0; max-width:14ch; font-weight:700; }
+  .hero .tag { font-size:clamp(19px, 3.4vw, 26px); color:var(--muted); max-width:34ch; margin:20px auto 0; }
+  .cta { display:flex; flex-wrap:wrap; gap:12px; justify-content:center; margin-top:34px; }
+  .btn {
+    display:inline-flex; align-items:center; gap:9px; text-decoration:none; font-weight:700; font-size:16px;
+    padding:15px 26px; border-radius:999px; border:1px solid var(--line); background:var(--card); color:var(--ink);
+    transition:transform .18s ease, background .18s ease;
+  }
+  .btn:active { transform:scale(.97); }
+  .btn.primary { background:var(--pill); color:var(--pill-ink); border-color:var(--pill); }
+  .hero .note { margin-top:16px; font-size:14px; color:var(--muted); }
+  .banner { margin:52px auto 0; max-width:920px; }
+  .banner img { width:100%; height:auto; display:block; border-radius:24px; border:1px solid var(--line); box-shadow:var(--shadow); }
+
+  section { padding:84px 0 0; }
+  .eyebrow { font-size:13px; font-weight:700; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); text-align:center; }
+  h2 { font-size:clamp(32px, 5.6vw, 48px); letter-spacing:-.02em; line-height:1.12; text-align:center; margin:14px auto 0; max-width:22ch; }
+  .lede { text-align:center; color:var(--muted); font-size:18px; max-width:58ch; margin:18px auto 0; }
+
+  .shots {
+    display:flex; gap:20px; overflow-x:auto; scroll-snap-type:x mandatory;
+    padding:44px max(22px, calc((100vw - 1060px)/2 + 22px)) 26px;
+    scrollbar-width:none; -webkit-overflow-scrolling:touch;
+  }
+  .shots::-webkit-scrollbar { display:none; }
+  .shot { flex:0 0 auto; width:min(270px, 74vw); scroll-snap-align:center; text-align:center; }
+  .shot img {
+    width:100%; height:auto; display:block; border-radius:34px; border:1px solid var(--line);
+    box-shadow:var(--shadow); background:var(--surface);
+  }
+  .shot figcaption { margin-top:14px; font-size:14px; font-weight:600; color:var(--muted); }
+  figure.shot { margin:0; }
+
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:16px; margin-top:44px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:24px; padding:28px; }
+  .card .ico { font-size:26px; line-height:1; }
+  .card h3 { font-size:20px; margin:16px 0 8px; letter-spacing:-.01em; }
+  .card p { margin:0; color:var(--muted); font-size:15.5px; }
+
+  .downloads { max-width:720px; margin:44px auto 0; display:grid; gap:12px; }
+  .dl {
+    display:flex; align-items:center; gap:16px; text-decoration:none; text-align:left;
+    background:var(--card); border:1px solid var(--line); border-radius:20px; padding:18px 20px;
+    transition:transform .18s ease, border-color .18s ease;
+  }
+  .dl:active { transform:scale(.985); }
+  .dl:hover { border-color:#b9b9b4; }
+  .dl .t { font-weight:700; font-size:17px; }
+  .dl .s { color:var(--muted); font-size:14px; margin-top:2px; }
+  .dl .size { margin-left:auto; font-weight:700; font-size:15px; white-space:nowrap; }
+  .dl.recommended { background:var(--pill); color:var(--pill-ink); border-color:var(--pill); }
+  .dl.recommended .s { color:color-mix(in srgb, var(--pill-ink) 72%, transparent); }
+  .badge { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; border:1px solid currentColor; border-radius:999px; padding:2px 8px; margin-left:8px; vertical-align:2px; }
+  .fine { text-align:center; color:var(--muted); font-size:14px; max-width:56ch; margin:20px auto 0; }
+
+  .quote { max-width:760px; margin:0 auto; text-align:center; }
+  .quote p { font-size:clamp(22px, 4vw, 30px); line-height:1.4; letter-spacing:-.01em; margin:0; }
+
+  footer { margin-top:96px; border-top:1px solid var(--line); padding:44px 0 56px; }
+  .foot { display:grid; gap:26px; }
+  .dev { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+  .dev a {
+    text-decoration:none; font-weight:600; font-size:15px; padding:11px 18px; border-radius:999px;
+    border:1px solid var(--line); background:var(--card);
+  }
+  .built { text-align:center; }
+  .built .love { font-weight:700; font-size:16px; }
+  .built .who { font-weight:700; font-size:26px; margin-top:2px; }
+  .legal { color:var(--muted); font-size:13.5px; text-align:center; max-width:72ch; margin:0 auto; }
+  .legal a { text-underline-offset:3px; }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior:auto; }
+    * { transition:none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap bar">
+    <img src="../brand/app-icon-round.png" alt="">
+    <span class="name serif">Wickora</span>
+    <nav>
+      <a class="hide-s" href="#features">Features</a>
+      <a class="hide-s" href="#screenshots">Screenshots</a>
+      <a href="#download">Download</a>
+      <a href="https://github.com/AbyBijo/Wickora">GitHub</a>
+      <div class="themes" role="group" aria-label="Page theme">
+        <button type="button" data-set-theme="light" aria-pressed="true">Light</button>
+        <button type="button" data-set-theme="sepia" aria-pressed="false">Sepia</button>
+        <button type="button" data-set-theme="dark" aria-pressed="false">Dark</button>
+      </div>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <p class="kicker">Initial public release · Android · Free and open source</p>
+    <h1 class="serif">Wikipedia has the answer. Reading it should not feel like work.</h1>
+    <p class="tag"><strong>This is your Wikipedia. Rebuilt in a way you actually want to read.</strong></p>
+    <div class="cta">
+      <a class="btn primary" href="#download">Download for Android</a>
+      <a class="btn" href="https://github.com/AbyBijo/Wickora">View on GitHub</a>
+    </div>
+    <p class="note">No account. No feed pulling at you. Nothing watching you read.</p>
+    <div class="banner">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="../brand/readme-banner-dark-v2.png">
+        <img src="../brand/readme-banner-light-v2.png" alt="Wickora on a phone, article page with the Contents pill" width="1600" height="600">
+      </picture>
+    </div>
+  </div>
+
+  <section class="wrap">
+    <div class="quote">
+      <p class="serif">You open Wikipedia to learn one thing. Ten minutes later you are lost in a wall of text, pinching to zoom, hunting for the section you came for. Wickora fixes the reading.</p>
+    </div>
+    <p class="lede">Same Wikipedia. Same articles, live from the official APIs. A page built for a phone, for your eyes, and for the way people actually read: start at the top, jump straight to the part you need, stop anywhere, and pick it up later exactly where you left it.</p>
+  </section>
+
+  <section id="screenshots">
+    <div class="wrap">
+      <p class="eyebrow">Screenshots</p>
+      <h2 class="serif">Light, sepia, dark. One calm page.</h2>
+    </div>
+    <div class="shots" aria-label="Wickora screenshots, scroll sideways">
+      <figure class="shot"><img src="../brand/screenshots/home-light.jpg" alt="Wickora Home in light theme" loading="lazy"><figcaption>Home · Light</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/article-light.jpg" alt="Article page in light theme with Contents pill" loading="lazy"><figcaption>Article · Light</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/home-sepia.jpg" alt="Wickora Home in sepia theme" loading="lazy"><figcaption>Home · Sepia</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/article-sepia.jpg" alt="Article page in sepia theme" loading="lazy"><figcaption>Article · Sepia</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/home-dark.jpg" alt="Wickora Home in dark theme" loading="lazy"><figcaption>Home · Dark</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/article-dark.jpg" alt="Article page in dark theme" loading="lazy"><figcaption>Article · Dark</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/search-categories-dark.jpg" alt="Search with browse categories" loading="lazy"><figcaption>Search and categories</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/saved-folders-dark.jpg" alt="Saved articles organised in folders" loading="lazy"><figcaption>Saved folders</figcaption></figure>
+      <figure class="shot"><img src="../brand/screenshots/settings-dark.jpg" alt="Settings categories" loading="lazy"><figcaption>Settings</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="features" class="wrap">
+    <p class="eyebrow">Features</p>
+    <h2 class="serif">Built for the way people actually read.</h2>
+    <div class="grid">
+      <article class="card"><div class="ico" aria-hidden="true">☰</div><h3>Contents you can actually use</h3><p>One labelled black pill opens every section and subsection, with thumbnails and a “You are here” marker. Tap a row and you land on that exact part.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">↩</div><h3>Your place is kept</h3><p>Stop mid-article. Wickora remembers where you were and puts it on Home under Continue reading.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⬇</div><h3>Works with no internet</h3><p>Save any article offline, organise saved reading into folders, and read on a bus, a train, or a flight.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">▤</div><h3>Any article becomes a PDF</h3><p>Full text, every image with its caption, clean A4, no watermark. Built for students, engineers, and anyone who collects knowledge.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">文A</div><h3>Your language, your call</h3><p>Thirty Wikipedia languages, plus a primary and secondary article language. Switch one article between them with one tap. Nothing else changes.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">♪</div><h3>Listen instead</h3><p>Text to speech reads the article aloud and highlights the paragraph being spoken.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⚡</div><h3>Fast where it counts</h3><p>Text loads first. Images follow in the background. You choose whether images preload on mobile data, Wi-Fi only, or any network.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⌕</div><h3>Search that shows its work</h3><p>Live Wikipedia search with thumbnails and descriptions, search history, and browse categories from Science to Mathematics.</p></article>
+      <article class="card"><div class="ico" aria-hidden="true">⚙</div><h3>Yours, on your phone</h3><p>Backup and restore to a file you control. Light, sepia, and dark themes. Text size, line spacing, and body font are yours to set.</p></article>
+    </div>
+  </section>
+
+  <section id="download" class="wrap">
+    <p class="eyebrow">Download</p>
+    <h2 class="serif">Get Wickora for Android.</h2>
+    <p class="lede">Pick the file for your phone. Most phones today use arm64-v8a. If you are unsure, take the universal file. It works everywhere and is simply larger.</p>
+    <div class="downloads">
+      <a class="dl recommended" href="https://github.com/AbyBijo/Wickora/releases/download/v1.6.15/Wickora-arm64-v8a.apk">
+        <span><span class="t">arm64-v8a<span class="badge">Most phones</span></span><span class="s" style="display:block">For nearly every Android phone sold in recent years.</span></span>
+        <span class="size">17.4 MB ↓</span>
+      </a>
+      <a class="dl" href="https://github.com/AbyBijo/Wickora/releases/download/v1.6.15/Wickora-universal.apk">
+        <span><span class="t">Universal</span><span class="s" style="display:block">Works on every device. Choose this if unsure.</span></span>
+        <span class="size">49.3 MB ↓</span>
+      </a>
+      <a class="dl" href="https://github.com/AbyBijo/Wickora/releases/download/v1.6.15/Wickora-armeabi-v7a.apk">
+        <span><span class="t">armeabi-v7a</span><span class="s" style="display:block">For older 32-bit phones.</span></span>
+        <span class="size">15.1 MB ↓</span>
+      </a>
+      <a class="dl" href="https://github.com/AbyBijo/Wickora/releases/download/v1.6.15/Wickora-x86_64.apk">
+        <span><span class="t">x86_64</span><span class="s" style="display:block">For emulators and x86 devices.</span></span>
+        <span class="size">18.6 MB ↓</span>
+      </a>
+      <a class="dl" href="https://github.com/AbyBijo/Wickora/releases/download/v1.6.15/Wickora-debug.apk">
+        <span><span class="t">Debug build</span><span class="s" style="display:block">For developers testing Wickora itself.</span></span>
+        <span class="size">142 MB ↓</span>
+      </a>
+    </div>
+    <p class="fine">Every file, with checksums, lives on the <a href="https://github.com/AbyBijo/Wickora/releases/tag/v1.6.15">initial release page on GitHub</a>. Android may ask you to allow installs from your browser the first time. That is normal for apps installed outside an app store.</p>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div class="built">
+      <div class="love">Built with Love</div>
+      <div class="who serif">Aby Bijo</div>
+    </div>
+    <nav class="dev" aria-label="Developer links">
+      <a href="https://github.com/AbyBijo">GitHub</a>
+      <a href="https://www.instagram.com/aby_bijo/">Instagram</a>
+      <a href="mailto:abybijo1978@gmail.com">Email</a>
+      <a href="https://buymeacoffee.com/AbyBijo">Buy Me a Coffee</a>
+    </nav>
+    <p class="legal">
+      Inspiration from <a href="https://www.instagram.com/uidesignmahsa/">Mahsa Nasiri</a>, whose Wikipedia redesign concept set the reading principles.
+    </p>
+    <p class="legal">
+      Wickora is free and open source under the <a href="https://github.com/AbyBijo/Wickora/blob/main/LICENSE">GNU General Public License v3.0</a>.
+      Wickora is an independent reader. It is not affiliated with, endorsed by, or connected to Wikipedia or the Wikimedia Foundation.
+      Article content is fetched live from Wikipedia through its official APIs and remains available under the
+      <a href="https://creativecommons.org/licenses/by-sa/4.0/">Creative Commons Attribution-ShareAlike licence (CC BY-SA)</a>.
+      Every article screen links back to its source on Wikipedia.
+    </p>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var root = document.documentElement;
+    var buttons = document.querySelectorAll("[data-set-theme]");
+    function apply(theme, save) {
+      root.setAttribute("data-theme", theme);
+      root.setAttribute("data-theme-set", "1");
+      buttons.forEach(function (b) {
+        b.setAttribute("aria-pressed", b.getAttribute("data-set-theme") === theme ? "true" : "false");
+      });
+      if (save) { try { localStorage.setItem("wickora-page-theme", theme); } catch (e) {} }
+    }
+    var saved = null;
+    try { saved = localStorage.getItem("wickora-page-theme"); } catch (e) {}
+    if (saved === "light" || saved === "sepia" || saved === "dark") {
+      apply(saved, false);
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      apply("dark", false);
+    }
+    buttons.forEach(function (b) {
+      b.addEventListener("click", function () { apply(b.getAttribute("data-set-theme"), true); });
+    });
+  })();
+</script>
+</body>
+</html>
